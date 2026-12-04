@@ -96,7 +96,7 @@ actor DnevnikClient {
                 record.array("eduGroupMemberships").compactMap { item in
                     guard let raw = item["eduGroup"] as? Record else { return nil }
                     let result = normalizeGroup(raw)
-                    return Group(id: result.id, name: result.name, schoolId: result.schoolId.isEmpty ? record.id("school") : result.schoolId)
+                    return StudyGroup(id: result.id, name: result.name, schoolId: result.schoolId.isEmpty ? record.id("school") : result.schoolId)
                 }
             }
         }
@@ -210,9 +210,9 @@ func rows(_ raw: Any, _ keys: String...) throws -> [Record] {
     }
     throw ApiFailure(status: 422, endpoint: "Формат ответа")
 }
-private func normalizeGroup(_ record: Record) -> Group {
+private func normalizeGroup(_ record: Record) -> StudyGroup {
     let name = record.text("fullName", "name")
-    return Group(id: record.identifier, name: name.isEmpty ? "Учебная группа" : name,
+    return StudyGroup(id: record.identifier, name: name.isEmpty ? "Учебная группа" : name,
                  schoolId: record.id("schoolId_str", "schoolID", "schoolId", "school"))
 }
 private func clocks(_ value: String) -> [String] {

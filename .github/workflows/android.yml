@@ -31,7 +31,20 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Configure Android SDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-$RUNNER_TEMP/android-sdk}"
+          if [[ ! -s "$sdk/platforms/android-35/android.jar" || ! -x "$sdk/build-tools/35.0.0/apksigner" ]]; then
+            package="commandlinetools-linux-11076708_latest.zip"
+            curl --fail --silent --show-error --location --retry 3 "https://dl.google.com/android/repository/$package" -o "$RUNNER_TEMP/$package"
+            echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $RUNNER_TEMP/$package" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/$package" -d "$RUNNER_TEMP/eekr-sdk-tools"
+            manager="$RUNNER_TEMP/eekr-sdk-tools/cmdline-tools/bin/sdkmanager"
+            "$manager" --sdk_root="$sdk" --licenses < <(yes) >/dev/null
+            "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
+          fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4
       - name: Configure release signing
         env:

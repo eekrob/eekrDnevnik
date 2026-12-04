@@ -1,12 +1,12 @@
 import Foundation
 
 struct Institution: Codable, Identifiable, Sendable { let id: String; let name: String }
-struct Group: Codable, Identifiable, Sendable { let id: String; let name: String; let schoolId: String }
+struct StudyGroup: Codable, Identifiable, Sendable { let id: String; let name: String; let schoolId: String }
 struct Account: Codable, Identifiable, Sendable {
     let id: String
     let person: String
     let name: String
-    let groups: [Group]
+    let groups: [StudyGroup]
     let schools: [Institution]
     var schoolId: String
     var groupId: String

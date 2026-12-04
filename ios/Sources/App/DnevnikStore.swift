@@ -108,6 +108,12 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             let remaining = accounts.filter { $0.id != account.id }
             try database.put(remaining, key: "accounts", owner: "system")
             accounts = remaining
+            let temporary = FileManager.default.temporaryDirectory
+            let exports = try? FileManager.default.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)
+            for item in exports ?? [] where item.lastPathComponent.hasPrefix("eekr-") &&
+                ["png", "pdf"].contains(item.pathExtension) {
+                try? FileManager.default.removeItem(at: item)
+            }
             choose("none")
             Task { await api.clearDiagnostics() }
         } catch { status = "Не удалось удалить аккаунт. Повтори выход." }

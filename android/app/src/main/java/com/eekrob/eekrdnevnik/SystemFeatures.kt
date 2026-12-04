@@ -97,9 +97,9 @@ object Notifications {
     }
 
     fun stopLive(context: Context) {
-        context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).edit().remove("active").apply()
+        context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).edit().remove("active").remove("boundary").apply()
         NotificationManagerCompat.from(context).cancel(LIVE_ID)
-        WorkManager.getInstance(context).cancelUniqueWork("study-live-boundary")
+        WorkManager.getInstance(context).cancelAllWorkByTag("study-live-boundary")
     }
 
     fun updateLive(context: Context, state: AppState) {
@@ -116,10 +116,15 @@ object Notifications {
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setProgress(100, (day.progress * 100).toInt(), false).setContentIntent(screenPending(context, "home", LIVE_ID)).build()
         try { NotificationManagerCompat.from(context).notify(LIVE_ID, notice) } catch (_: SecurityException) {}
-        val next = OneTimeWorkRequestBuilder<LocalEventWorker>().setInitialDelay(
-            (target.toEpochMilli() - now.toEpochMilli()).coerceAtLeast(500), TimeUnit.MILLISECONDS
+        val prefs = context.getSharedPreferences(LIVE, Context.MODE_PRIVATE)
+        val boundary = target.toEpochMilli()
+        if (prefs.getLong("boundary", 0) == boundary) return
+        prefs.edit().putLong("boundary", boundary).apply()
+        WorkManager.getInstance(context).cancelAllWorkByTag("study-live-boundary")
+        val next = OneTimeWorkRequestBuilder<LocalEventWorker>().addTag("study-live-boundary").setInitialDelay(
+            (boundary - now.toEpochMilli()).coerceAtLeast(500), TimeUnit.MILLISECONDS
         ).setInputData(workDataOf("mode" to "live")).build()
-        WorkManager.getInstance(context).enqueueUniqueWork("study-live-boundary", ExistingWorkPolicy.APPEND_OR_REPLACE, next)
+        WorkManager.getInstance(context).enqueueUniqueWork("study-live-$boundary", ExistingWorkPolicy.KEEP, next)
     }
 
     fun clear(context: Context) {

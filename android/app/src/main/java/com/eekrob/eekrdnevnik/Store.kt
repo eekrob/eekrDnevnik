@@ -14,6 +14,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.withTransaction
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,7 +111,11 @@ val Context.dnevnik get() = (applicationContext as DnevnikApp).store
 class DnevnikStore(private val context: Context) {
     private val prefsFile = context.getSharedPreferences("dnevnik", Context.MODE_PRIVATE)
     private val vault = Vault(context)
-    private val db = Room.databaseBuilder(context, DnevnikDb::class.java, "eekrdnevnik.db").build().dao()
+    private val database = Room.databaseBuilder(context, DnevnikDb::class.java, "eekrdnevnik.db")
+        .addCallback(object : RoomDatabase.Callback() {
+            override fun onOpen(db: SupportSQLiteDatabase) { db.execSQL("PRAGMA secure_delete = ON") }
+        }).build()
+    private val db = database.dao()
     private val api = DnevnikApi()
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
@@ -177,9 +183,12 @@ class DnevnikStore(private val context: Context) {
 
     suspend fun signOut(id: String) = lock.withLock {
         runInterruptible(Dispatchers.IO) { vault.remove(id) }
-        db.deleteSnapshots(id)
-        db.deleteBells(id)
-        db.deleteAccount(id)
+        database.withTransaction {
+            db.deleteSnapshots(id)
+            db.deleteBells(id)
+            db.deleteAccount(id)
+        }
+        context.cacheDir.resolve("schedule").deleteRecursively()
         val active = if (mutable.value.account?.id == id) "none" else prefsFile.getString("active", "none").orEmpty()
         Notifications.stopLive(context)
         Notifications.clear(context)
