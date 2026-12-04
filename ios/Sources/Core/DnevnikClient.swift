@@ -118,13 +118,18 @@ actor DnevnikClient {
         for group in groups where !group.schoolId.isEmpty && !schools.contains(where: { $0.id == group.schoolId }) {
             schools.append(Institution(id: group.schoolId, name: "Учебное заведение группы \(group.name)"))
         }
-        if let first = groups.first, first.schoolId.isEmpty, schools.isEmpty,
-           let raw = try await optional("Учебное заведение группы", "edu-groups/\(first.id)", token),
-           let details = responseRecord(raw, keys: ["eduGroup", "group"]) {
-            let schoolId = normalizeGroup(details).schoolId
-            if !schoolId.isEmpty {
-                groups[0] = StudyGroup(id: first.id, name: first.name, schoolId: schoolId)
-                schools.append(Institution(id: schoolId, name: "Учебное заведение группы \(first.name)"))
+        if let first = groups.first, first.schoolId.isEmpty, schools.isEmpty {
+            do {
+                if let raw = try await optional("Учебное заведение группы", "edu-groups/\(first.id)", token),
+                   let details = responseRecord(raw, keys: ["eduGroup", "group"]) {
+                    let schoolId = normalizeGroup(details).schoolId
+                    if !schoolId.isEmpty {
+                        groups[0] = StudyGroup(id: first.id, name: first.name, schoolId: schoolId)
+                        schools.append(Institution(id: schoolId, name: "Учебное заведение группы \(first.name)"))
+                    }
+                }
+            } catch let e as ApiFailure where e.status == 422 {
+                log.append(Diagnostic(method: "Учебное заведение группы · формат", status: 422, durationMs: 0))
             }
         }
         let first = groups.first
