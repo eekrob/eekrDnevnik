@@ -17,7 +17,7 @@ struct WidgetProfilesScreen: View {
                 } else {
                     EekrCaption("Выбери разные профили в редакторе виджетов, чтобы их страницы листались независимо.")
                     EekrField(label: "Название профиля", value: $title)
-                    Menu("Цвет акцента") {
+                    EekrMenu("Цвет акцента", value: ["": "Фирменный", "B4CE96": "Зелёный", "FF8886": "Красный", "9DBBFF": "Синий"][accent] ?? "Пользовательский") {
                         Button("Фирменный") { accent = "" }
                         Button("Зелёный") { accent = "B4CE96" }
                         Button("Красный") { accent = "FF8886" }
@@ -41,7 +41,7 @@ struct WidgetProfilesScreen: View {
                     ForEach(styles) { style in
                         EekrCard {
                             Text(style.title)
-                            Button("Удалить профиль", role: .destructive) { styles.removeAll { $0.id == style.id }; commit() }
+                            Button("Удалить профиль", role: .destructive) { styles.removeAll { $0.id == style.id }; commit() }.buttonStyle(EekrButtonStyle(destructive: true))
                         }
                     }
                 }
