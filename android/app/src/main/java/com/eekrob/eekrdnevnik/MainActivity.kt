@@ -337,9 +337,28 @@ class MainActivity : FragmentActivity() {
                         IconButton({ date = if (scope == "Неделя") date.plusWeeks(1) else date.plusMonths(1) }) { Icon(Icons.Outlined.ChevronRight, "Вперёд") }
                     }
                     IconButton({ pickDate(date) { date = it; scope = "Дата" } }) { Icon(Icons.Outlined.DateRange, "Календарь") }
-                    if (rows.isNotEmpty()) IconButton({ shareText(this@MainActivity, "Расписание", rows.joinToString("\n") {
-                        "${it.date} · №${it.number} · ${it.name} · ${it.details}${if (it.cancelled) " · Отм." else ""}"
-                    }) }) { Icon(Icons.Outlined.Share, "Поделиться") }
+                    if (rows.isNotEmpty()) {
+                        var sharing by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton({ sharing = true }) { Icon(Icons.Outlined.Share, "Поделиться") }
+                            DropdownMenu(sharing, { sharing = false }) {
+                                DropdownMenuItem(text = { Text("Текстом") }, onClick = {
+                                    sharing = false
+                                    shareText(this@MainActivity, "Расписание", rows.joinToString("\n") {
+                                        "${it.date} · №${it.number} · ${it.name} · ${it.details}${if (it.cancelled) " · Отм." else ""}"
+                                    })
+                                })
+                                DropdownMenuItem(text = { Text("PDF") }, onClick = {
+                                    sharing = false
+                                    ScheduleExport.share(this@MainActivity, rows, pdf = true)
+                                })
+                                DropdownMenuItem(text = { Text("Изображение") }, onClick = {
+                                    sharing = false
+                                    ScheduleExport.share(this@MainActivity, rows, pdf = false)
+                                })
+                            }
+                        }
+                    }
                 }
                 Caption(if (from == end) from.toString() else "$from — $end")
                 EekrField(query, { query = it }, "Предмет, преподаватель или кабинет")

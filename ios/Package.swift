@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "DnevnikCore",
+    platforms: [.macOS(.v12), .iOS(.v17)],
     products: [.library(name: "DnevnikCore", targets: ["DnevnikCore"])],
     targets: [
         .target(name: "DnevnikCore", path: "Sources/Core", exclude: ["WidgetSnapshot.swift"]),
