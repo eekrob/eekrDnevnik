@@ -113,7 +113,9 @@ class DnevnikStore(private val context: Context) {
     private val vault = Vault(context)
     private val database = Room.databaseBuilder(context, DnevnikDb::class.java, "eekrdnevnik.db")
         .addCallback(object : RoomDatabase.Callback() {
-            override fun onOpen(db: SupportSQLiteDatabase) { db.execSQL("PRAGMA secure_delete = ON") }
+            override fun onOpen(db: SupportSQLiteDatabase) {
+                 db.query("PRAGMA secure_delete = ON").use { cursor -> cursor.moveToFirst() }
+             }
         }).build()
     private val db = database.dao()
     private val api = DnevnikApi()
