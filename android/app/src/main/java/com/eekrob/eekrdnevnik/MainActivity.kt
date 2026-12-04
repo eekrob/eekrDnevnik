@@ -267,6 +267,9 @@ class MainActivity : FragmentActivity() {
                             if (end.isNotBlank()) Caption("Окончание · $end")
                             EekrProgress(day.dayProgress)
                             EekrButton("Открыть расписание") { route.value = "schedule" }
+                            if (day.nextDay == null && state.account != null) EekrButton("Найти ближайший учебный день", enabled = !state.busy) {
+                                lifecycleScope.launch { dnevnik.refresh(date, horizon = 4) }
+                            }
                         }
                     }
                     "changes" -> item {
@@ -312,6 +315,7 @@ class MainActivity : FragmentActivity() {
         var filter by remember { mutableStateOf("Все") }
         var selected by remember { mutableStateOf<Lesson?>(null) }
         var newLesson by remember { mutableStateOf(false) }
+        var editing by remember { mutableStateOf<Lesson?>(null) }
         val from = when (scope) { "Неделя" -> monday(date); "Месяц" -> date.withDayOfMonth(1); else -> date }
         val end = when (scope) { "Неделя" -> from.plusDays(6); "Месяц" -> from.plusMonths(1).minusDays(1); else -> from }
         val rows = state.data.lessons.filter {
@@ -381,8 +385,11 @@ class MainActivity : FragmentActivity() {
                     EekrField(note, { note = it }, "Личная заметка", multiline = true)
                     if (!lesson.cancelled && lesson.start.isNotBlank() && lesson.end.isNotBlank())
                         EekrButton("Добавить в календарь") { calendar(lesson, state.prefs.zoneId()) }
-                    if (state.manual) EekrButton(if (lesson.cancelled) "Восстановить" else "Отменить занятие") {
-                        lifecycleScope.launch { saveLesson(lesson.copy(cancelled = !lesson.cancelled)); selected = null }
+                    if (state.manual) {
+                        EekrButton("Изменить занятие") { editing = lesson; selected = null }
+                        EekrButton(if (lesson.cancelled) "Восстановить" else "Отменить занятие") {
+                            lifecycleScope.launch { saveLesson(lesson.copy(cancelled = !lesson.cancelled)); selected = null }
+                        }
                     }
                 }
             }, confirmButton = { TextButton({ lifecycleScope.launch {
@@ -390,7 +397,13 @@ class MainActivity : FragmentActivity() {
                 selected = null
             } }) { Text("Сохранить") } }, dismissButton = { TextButton({ selected = null }) { Text("Закрыть") } })
         }
-        if (newLesson) LessonEditor(date, { newLesson = false }) { lesson -> lifecycleScope.launch { saveLesson(lesson); newLesson = false } }
+        if (newLesson || editing != null) {
+            val initial = editing
+            val eventDate = initial?.date?.let(LocalDate::parse) ?: date
+            LessonEditor(eventDate, initial, { newLesson = false; editing = null }) { lesson ->
+                lifecycleScope.launch { saveLesson(lesson); newLesson = false; editing = null }
+            }
+        }
     }
 
     private suspend fun saveLesson(lesson: Lesson) = dnevnik.editData { data ->
@@ -401,12 +414,12 @@ class MainActivity : FragmentActivity() {
             changes = (differences(previous, revised, System.currentTimeMillis()) + data.changes).take(200))
     }
 
-    @Composable private fun LessonEditor(date: LocalDate, close: () -> Unit, save: (Lesson) -> Unit) {
-        var name by remember { mutableStateOf("") }
-        var start by remember { mutableStateOf("08:30") }
-        var finish by remember { mutableStateOf("09:50") }
-        var number by remember { mutableStateOf("1") }
-        var room by remember { mutableStateOf("") }
+    @Composable private fun LessonEditor(date: LocalDate, original: Lesson?, close: () -> Unit, save: (Lesson) -> Unit) {
+        var name by remember { mutableStateOf(original?.name.orEmpty()) }
+        var start by remember { mutableStateOf(original?.start ?: "08:30") }
+        var finish by remember { mutableStateOf(original?.end ?: "09:50") }
+        var number by remember { mutableStateOf(original?.number?.toString() ?: "1") }
+        var room by remember { mutableStateOf(original?.room.orEmpty()) }
         val valid = name.isNotBlank() && (number.toIntOrNull() ?: 0) > 0 &&
             runCatching { java.time.LocalTime.parse(start) < java.time.LocalTime.parse(finish) }.getOrDefault(false)
         AlertDialog(onDismissRequest = close, title = { Text("Занятие · $date") }, text = {
@@ -418,7 +431,8 @@ class MainActivity : FragmentActivity() {
                 EekrField(room, { room = it }, "Кабинет")
             }
         }, confirmButton = { TextButton({
-            save(Lesson(manualId(), date.toString(), number.toInt(), name.trim(), start, finish, room.trim()))
+            save(Lesson(original?.id ?: manualId(), date.toString(), number.toInt(), name.trim(), start, finish, room.trim(),
+                teacher = original?.teacher.orEmpty(), cancelled = original?.cancelled ?: false))
         }, enabled = valid) { Text("Сохранить") } }, dismissButton = { TextButton(close) { Text("Отмена") } })
     }
 
@@ -447,6 +461,7 @@ class MainActivity : FragmentActivity() {
         var order by remember { mutableStateOf(false) }
         var signOut by remember { mutableStateOf(false) }
         var import by remember { mutableStateOf(false) }
+        var updates by remember { mutableStateOf(false) }
         var input by remember { mutableStateOf("") }
         var error by remember { mutableStateOf("") }
         val prefs = state.prefs
@@ -539,13 +554,12 @@ class MainActivity : FragmentActivity() {
                     }
                     EekrButton("Экспорт настроек") { shareText(this@MainActivity, "Настройки", dnevnik.preferencesJson()) }
                     EekrButton("Импорт настроек") { import = true }
-                    EekrButton("Релизы GitHub") {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/eekrob/eekrDnevnik/releases")))
-                    }
+                    EekrButton("Обновления") { updates = true }
                     Caption("eekrDnevnik ${BuildConfig.VERSION_NAME} · Неофициальный клиент")
                 }
             }
         }
+        if (updates) ReleaseDialog { updates = false }
         if (signOut) AlertDialog(onDismissRequest = { signOut = false }, title = { Text("Удалить аккаунт с устройства?") },
             text = { Text("Токен, кэш, история и локальные заметки этого аккаунта будут удалены.") },
             confirmButton = { TextButton({

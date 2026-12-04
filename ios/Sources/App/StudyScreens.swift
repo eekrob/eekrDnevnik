@@ -159,6 +159,7 @@ struct SettingsScreen: View {
     @State private var importing = false
     @State private var settingsInput = ""
     @State private var profiles = false
+    @State private var updates = false
 
     var body: some View {
         ScreenPages {
@@ -188,6 +189,7 @@ struct SettingsScreen: View {
             }
         }
         .sheet(isPresented: $profiles) { WidgetProfilesScreen() }
+        .sheet(isPresented: $updates) { ReleaseScreen() }
     }
     private var accounts: some View {
         EekrCard {
@@ -297,7 +299,7 @@ struct SettingsScreen: View {
             }
             ShareLink(item: store.exportSettings()) { Text("Экспорт настроек") }
             Button("Импорт настроек") { importing = true }
-            if let url = URL(string: "https://github.com/eekrob/eekrDnevnik/releases") { Link("Релизы GitHub", destination: url) }
+            Button("Обновления") { updates = true }.buttonStyle(EekrButtonStyle())
             EekrCaption("eekrDnevnik \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0") · Неофициальный клиент")
         }
     }

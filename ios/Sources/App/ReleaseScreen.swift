@@ -1,0 +1,75 @@
+import SwiftUI
+
+struct RepoRelease: Decodable {
+    let tagName: String
+    let publishedAt: String?
+    let body: String?
+    let assets: [Asset]
+
+    struct Asset: Decodable, Identifiable {
+        let id: Int
+        let name: String
+        let browserDownloadUrl: URL
+    }
+
+    var isNewer: Bool {
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        return tagName.trimmingCharacters(in: CharacterSet(charactersIn: "v")).compare(current, options: .numeric) == .orderedDescending
+    }
+}
+
+struct ReleaseScreen: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var release: RepoRelease?
+    @State private var message = ""
+    @State private var checking = false
+    private let web = URL(string: "https://github.com/eekrob/eekrDnevnik/releases")!
+
+    var body: some View {
+        NavigationStack {
+            ScreenPages {
+                EekrCard {
+                    Text("Обновления").font(EekrType.brand(17))
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+                    EekrCaption("Установлено · \(version)")
+                    if let release {
+                        Text(release.isNewer ? "Доступна версия \(release.tagName)" : "Последний релиз · \(release.tagName)")
+                        if let date = release.publishedAt { EekrCaption(String(date.prefix(10))) }
+                        if let notes = release.body, !notes.isEmpty { Text(notes).textSelection(.enabled) }
+                        ForEach(release.assets) { item in
+                            if item.browserDownloadUrl.scheme == "https", item.browserDownloadUrl.host == "github.com" {
+                                Link(item.name, destination: item.browserDownloadUrl)
+                            }
+                        }
+                        EekrCaption("Для обновления iPhone используй тот же способ установки и подписи, что для текущей версии.")
+                    }
+                    if !message.isEmpty { EekrCaption(message) }
+                    Link("Открыть релизы GitHub", destination: web)
+                    Button(checking ? "Проверяем" : "Проверить снова") { Task { await load() } }
+                        .buttonStyle(EekrButtonStyle()).disabled(checking)
+                }
+            }.toolbar { Button("Закрыть") { dismiss() } }
+            .task { await load() }
+        }
+    }
+    private func load() async {
+        checking = true
+        defer { checking = false }
+        guard let url = URL(string: "https://api.github.com/repos/eekrob/eekrDnevnik/releases?per_page=1") else { return }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                message = status == 404 ? "Открой релизы в браузере под своим аккаунтом GitHub"
+                    : "Ответ GitHub · HTTP \(status)"
+                return
+            }
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            release = try decoder.decode([RepoRelease].self, from: data).first
+            message = release == nil ? "Опубликованных релизов пока нет" : ""
+        } catch is CancellationError {} catch { message = "Не удалось получить версию с GitHub" }
+    }
+}

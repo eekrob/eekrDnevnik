@@ -259,6 +259,10 @@ struct Dashboard: View {
                             if let end = day.active.map(\.end).filter({ !$0.isEmpty }).max() { EekrCaption("Окончание · \(end)") }
                             EekrProgress(value: day.dayProgress)
                             Button("Открыть расписание") { store.route = "schedule" }.buttonStyle(EekrButtonStyle())
+                            if day.nextDay == nil && store.account != nil {
+                                Button("Найти ближайший учебный день") { Task { await store.refresh(clock.day(Date()), horizon: 4) } }
+                                    .buttonStyle(EekrButtonStyle()).disabled(store.busy)
+                            }
                         }
                     }
                 case "changes":

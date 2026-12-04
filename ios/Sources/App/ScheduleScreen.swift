@@ -180,6 +180,7 @@ struct LessonDetails: View {
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
     @State private var message = ""
+    @State private var editing = false
     var body: some View {
         NavigationStack {
             ScreenPages {
@@ -196,6 +197,7 @@ struct LessonDetails: View {
                     } }.buttonStyle(EekrButtonStyle())
                 }
                 if store.manual {
+                    Button("Изменить занятие") { editing = true }.buttonStyle(EekrButtonStyle())
                     Button(lesson.cancelled ? "Восстановить" : "Отменить занятие") {
                         var modified = lesson
                         modified.cancelled.toggle()
@@ -207,6 +209,9 @@ struct LessonDetails: View {
             }.onAppear { note = store.data.notes[lesson.id] ?? "" }
             .navigationTitle(lesson.date).navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Закрыть") { dismiss() } }
+            .sheet(isPresented: $editing, onDismiss: { dismiss() }) {
+                LessonEditor(date: lesson.date, store: store, original: lesson)
+            }
         }
     }
 }
@@ -215,11 +220,23 @@ struct LessonEditor: View {
     let date: String
     @ObservedObject var store: DnevnikStore
     @Environment(\.dismiss) private var dismiss
-    @State private var title = ""
-    @State private var start = "08:30"
-    @State private var end = "09:50"
-    @State private var number = "1"
-    @State private var room = ""
+    let original: Lesson?
+    @State private var title: String
+    @State private var start: String
+    @State private var end: String
+    @State private var number: String
+    @State private var room: String
+
+    init(date: String, store: DnevnikStore, original: Lesson? = nil) {
+        self.date = date
+        self.store = store
+        self.original = original
+        _title = State(initialValue: original?.name ?? "")
+        _start = State(initialValue: original?.start ?? "08:30")
+        _end = State(initialValue: original?.end ?? "09:50")
+        _number = State(initialValue: original.map { String($0.number) } ?? "1")
+        _room = State(initialValue: original?.room ?? "")
+    }
     private var valid: Bool {
         guard let s = store.prefs.clock.at(date, start), let e = store.prefs.clock.at(date, end) else { return false }
         return s < e && start.count == 5 && end.count == 5 && (Int(number) ?? 0) > 0 && !title.trimmingCharacters(in: .whitespaces).isEmpty
@@ -233,8 +250,9 @@ struct LessonEditor: View {
                 EekrField(label: "Окончание · ЧЧ:ММ", value: $end)
                 EekrField(label: "Кабинет", value: $room)
                 Button("Сохранить") {
-                    let lesson = Lesson(id: "local-" + UUID().uuidString, date: date, number: Int(number) ?? 1,
-                                        name: title, start: start, end: end, room: room)
+                    let lesson = Lesson(id: original?.id ?? ("local-" + UUID().uuidString), date: date, number: Int(number) ?? 1,
+                                        name: title, start: start, end: end, room: room, teacher: original?.teacher ?? "",
+                                        cancelled: original?.cancelled ?? false)
                     saveLesson(lesson, store)
                     dismiss()
                 }.buttonStyle(EekrButtonStyle(emphasized: true)).disabled(!valid)
