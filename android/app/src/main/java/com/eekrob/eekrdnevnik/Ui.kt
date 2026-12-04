@@ -12,6 +12,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -56,9 +59,11 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
         labelLarge = TextStyle(fontFamily = body, fontSize = 14.sp, lineHeight = 20.sp)
     )
     val scheme = if (light) lightColorScheme(primary = p.accent, background = p.background, surface = p.surface,
-        onSurface = p.text, onBackground = p.text, onPrimary = Color.White, error = p.error, outline = p.border)
+        onSurface = p.text, onBackground = p.text, onPrimary = if (p.accent.luminance() > .179f) Color.Black else Color.White, error = p.error, outline = p.border,
+        secondaryContainer = p.raised, onSecondaryContainer = p.accent)
     else darkColorScheme(primary = p.accent, background = p.background, surface = p.surface,
-        onSurface = p.text, onBackground = p.text, onPrimary = p.background, error = p.error, outline = p.border)
+        onSurface = p.text, onBackground = p.text, onPrimary = if (p.accent.luminance() > .179f) Color.Black else Color.White, error = p.error, outline = p.border,
+        secondaryContainer = p.raised, onSecondaryContainer = p.accent)
     CompositionLocalProvider(Eekr provides p, EekrBrand provides brand, EekrMono provides mono) {
         MaterialTheme(colorScheme = scheme, typography = typography, content = content)
     }
@@ -77,7 +82,7 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 @Composable fun EekrButton(label: String, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, action: () -> Unit) {
     val p = Eekr.current
     Button(onClick = action, modifier = modifier.defaultMinSize(minHeight = 44.dp), enabled = enabled,
-        shape = RoundedCornerShape(p.control.dp), colors = ButtonDefaults.buttonColors(
+        shape = RoundedCornerShape((p.control + 6).dp), border = if (primary) null else BorderStroke(1.dp, p.border), colors = ButtonDefaults.buttonColors(
             containerColor = if (primary) p.accent else p.raised,
             contentColor = if (primary) MaterialTheme.colorScheme.onPrimary else p.text
         )) { Text(label) }
@@ -119,7 +124,15 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 @Composable fun <T> EekrMenu(title: String, choices: List<T>, text: (T) -> String, change: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        EekrButton(title, enabled = choices.isNotEmpty()) { open = true }
+        val p = Eekr.current
+        OutlinedButton(onClick = { open = true }, enabled = choices.isNotEmpty(),
+            shape = RoundedCornerShape((p.control + 4).dp), border = BorderStroke(1.dp, p.border),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = p.raised, contentColor = p.text),
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+            Text(title, Modifier.weight(1f, fill = false))
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Раскрыть", tint = p.accent, modifier = Modifier.size(18.dp))
+        }
         DropdownMenu(open, { open = false }) {
             choices.forEach { value -> DropdownMenuItem(text = { Text(text(value)) }, onClick = { open = false; change(value) }) }
         }

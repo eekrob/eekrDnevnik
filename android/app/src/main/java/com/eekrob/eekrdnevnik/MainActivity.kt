@@ -186,9 +186,11 @@ class MainActivity : FragmentActivity() {
 
     @Composable private fun Shell(state: AppState, page: String) {
         val p = Eekr.current
+        var searching by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = p.inset.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("eekrDnevnik", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "Поиск", tint = p.accent) }
                 if (state.demo || state.manual) Caption(if (state.demo) "Демонстрация" else "Ручной режим", p.accent)
                 else IconButton(onClick = { lifecycleScope.launch { dnevnik.refresh(force = true) } }, enabled = !state.busy) {
                     Icon(Icons.Outlined.Refresh, "Обновить", tint = p.accent)
@@ -207,22 +209,24 @@ class MainActivity : FragmentActivity() {
                     else -> Dashboard(state)
                 }
             }
-            HorizontalDivider(color = p.border)
-            Row(Modifier.fillMaxWidth().background(p.surface).padding(vertical = 3.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly) {
+            NavigationBar(containerColor = p.surface, contentColor = p.text, tonalElevation = 0.dp,
+                windowInsets = WindowInsets(0, 0, 0, 0)) {
                 destinations.forEach { tab ->
-                    val selected = tab.id == page
-                    Column(Modifier.weight(1f).clickable {
-                        if (state.prefs.haptics) window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                        route.value = tab.id
-                    }.padding(vertical = 8.dp, horizontal = 1.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        val tone = if (selected) p.accent else p.muted
-                        Icon(tab.icon, tab.title, Modifier.size(21.dp), tint = tone)
-                        Text(tab.title, color = tone, fontSize = 10.sp, maxLines = 1, textAlign = TextAlign.Center)
-                    }
+                    NavigationBarItem(
+                        selected = tab.id == page || (page == "changes" && tab.id == "home"),
+                        onClick = {
+                            if (state.prefs.haptics) window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                            route.value = tab.id
+                        },
+                        icon = { Icon(tab.icon, contentDescription = null, modifier = Modifier.size(23.dp)) },
+                        label = { Text(tab.title, fontSize = 10.sp, maxLines = 1) },
+                        colors = NavigationBarItemDefaults.colors(selectedIconColor = p.accent, selectedTextColor = p.text,
+                            indicatorColor = p.raised, unselectedIconColor = p.muted, unselectedTextColor = p.muted)
+                    )
                 }
             }
         }
+        if (searching) GlobalSearchDialog(state, { route.value = it; searching = false }, { searching = false })
     }
 
     @Composable private fun Dashboard(state: AppState) {
@@ -473,6 +477,9 @@ class MainActivity : FragmentActivity() {
         var signOut by remember { mutableStateOf(false) }
         var import by remember { mutableStateOf(false) }
         var updates by remember { mutableStateOf(false) }
+        var whatsNew by remember { mutableStateOf(false) }
+        var widgetPreview by remember { mutableStateOf(false) }
+        var customAccent by remember(state.prefs.accent) { mutableStateOf(state.prefs.accent) }
         var input by remember { mutableStateOf("") }
         var error by remember { mutableStateOf("") }
         val prefs = state.prefs
@@ -511,7 +518,17 @@ class MainActivity : FragmentActivity() {
                     EekrMenu("Цвет акцента", listOf("Фирменный", "Зелёный", "Красный", "Синий"), { it }) { name ->
                         change { it.copy(accent = mapOf("Зелёный" to "B4CE96", "Красный" to "FF8886", "Синий" to "9DBBFF")[name].orEmpty()) }
                     }
-                    Caption("Непрозрачность панелей")
+                    EekrField(customAccent, { customAccent = it.trim().removePrefix("#").uppercase().take(6) }, "Свой цвет · HEX RRGGBB")
+                    EekrButton("Применить цвет", enabled = customAccent.matches(Regex("[0-9A-Fa-f]{6}"))) { change { it.copy(accent = customAccent) } }
+                    EekrCard {
+                        Caption("Предпросмотр палитры")
+                        Text("Твой учебный день", style = MaterialTheme.typography.titleMedium)
+                        Text("Акцентный цвет", color = Eekr.current.accent)
+                        Surface(color = Eekr.current.accent, shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)) {
+                            Text("Основное действие", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onPrimary)
+                        }
+                    }
+                    Caption("Непрозрачность панелей · " + (prefs.opacity * 100).toInt() + "%")
                     Slider(prefs.opacity, { opacity -> change { it.copy(opacity = opacity) } }, valueRange = .45f..1f)
                     EekrToggle("Компактный интерфейс", prefs.compact) { value -> change { it.copy(compact = value) } }
                     EekrToggle("Тактильный отклик", prefs.haptics) { value -> change { it.copy(haptics = value) } }
@@ -553,6 +570,7 @@ class MainActivity : FragmentActivity() {
                 EekrCard {
                     Text("Система", style = MaterialTheme.typography.titleMedium)
                     Caption("Виджет добавляется из меню домашнего экрана. Удерживай eekrDnevnik и выбери размер и раздел.")
+                    EekrButton("Предпросмотр виджетов") { widgetPreview = true }
                     EekrButton("Центр изменений") { route.value = "changes" }
                     EekrButton("Диагностика") { diagnostic = !diagnostic }
                     if (diagnostic) {
@@ -565,12 +583,15 @@ class MainActivity : FragmentActivity() {
                     }
                     EekrButton("Экспорт настроек") { shareText(this@MainActivity, "Настройки", dnevnik.preferencesJson()) }
                     EekrButton("Импорт настроек") { import = true }
+                    EekrButton("Что нового") { whatsNew = true }
                     EekrButton("Обновления") { updates = true }
                     Caption("eekrDnevnik ${BuildConfig.VERSION_NAME} · Неофициальный клиент")
                 }
             }
         }
         if (updates) ReleaseDialog { updates = false }
+        if (whatsNew) WhatsNewDialog { whatsNew = false }
+        if (widgetPreview) WidgetPreviewDialog(state) { widgetPreview = false }
         if (signOut) AlertDialog(onDismissRequest = { signOut = false }, title = { Text("Удалить аккаунт с устройства?") },
             text = { Text("Токен, кэш, история и локальные заметки этого аккаунта будут удалены.") },
             confirmButton = { TextButton({
@@ -632,6 +653,11 @@ internal fun formatAverage(value: Double) = "%.2f".format(Locale.forLanguageTag(
             Checkbox(key in prefs.dashboard, { active -> change(if (active) prefs.dashboard + key else prefs.dashboard - key) })
             Text(keys.getValue(key), Modifier.weight(1f))
             val index = prefs.dashboard.indexOf(key)
+            if (index >= 0 && index < prefs.dashboard.lastIndex) IconButton({
+                val values = prefs.dashboard.toMutableList()
+                java.util.Collections.swap(values, index, index + 1)
+                change(values)
+            }) { Icon(Icons.Outlined.KeyboardArrowDown, "Опустить блок") }
             if (index > 0) IconButton({
                 val values = prefs.dashboard.toMutableList()
                 java.util.Collections.swap(values, index, index - 1)
