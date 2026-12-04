@@ -30,6 +30,12 @@ class CoreTest {
         assertEquals(listOf("Перенос", "Время", "Замена предмета", "Кабинет"), differences(plan, changed, 10).single().kinds)
         assertEquals(3, dayState(plan.map { it.copy(cancelled = true) }, now, zone).cancelled)
     }
+    @Test fun breakUsesTheEndOfTheCurrentLesson() {
+        val plan = lessons()
+        assertEquals(15L, dayState(plan, Instant.parse("2026-09-07T04:15:00Z"), zone).breakMinutes)
+        assertEquals(15L, dayState(plan, Instant.parse("2026-09-07T05:30:00Z"), zone).breakMinutes)
+        assertEquals("Перемена", dayState(plan, Instant.parse("2026-09-07T05:30:00Z"), zone).state)
+    }
     @Test fun pageCoverage() {
         for (size in 0..16) for (capacity in 1..10) {
             val data = (0 until size).toList()

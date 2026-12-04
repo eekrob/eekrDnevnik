@@ -30,6 +30,14 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(dayState(changed, now, clock).current?.id, changed[1].id)
         XCTAssertEqual(differences(plan, changed, 10).first?.kinds, ["Перенос", "Время", "Замена предмета", "Кабинет"])
     }
+    func testPauseUsesCurrentLessonEnd() throws {
+        let plan = try lessons()
+        let during = try XCTUnwrap(clock.at(day, "10:15"))
+        let between = try XCTUnwrap(clock.at(day, "11:30"))
+        XCTAssertEqual(dayState(plan, during, clock).breakMinutes, 15)
+        XCTAssertEqual(dayState(plan, between, clock).breakMinutes, 15)
+        XCTAssertEqual(dayState(plan, between, clock).state, "Перемена")
+    }
     func testAllCancelledAndPageCoverage() throws {
         let now = try XCTUnwrap(clock.at(day, "10:15"))
         let plan = try lessons().map { value in var item = value; item.cancelled = true; return item }

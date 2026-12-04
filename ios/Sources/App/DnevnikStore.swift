@@ -33,6 +33,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             accounts = try db.get("accounts") ?? []
             prefs = try db.get("preferences") ?? Preferences()
             setMode(defaults.string(forKey: "active.mode") ?? "none")
+            #if DEBUG
+            if demo, defaults.string(forKey: "preview.route") == "schedule" { route = "schedule" }
+            #endif
         } catch { status = "Локальное хранилище недоступно" }
     }
 

@@ -19,7 +19,7 @@ xcrun simctl launch "$device" com.eekrob.eekrdnevnik -active.mode demo
 mkdir -p out/screenshots
 sleep 2
 xcrun simctl io "$device" screenshot out/screenshots/iOS-dashboard.png
-xcrun simctl openurl "$device" eekrdnevnik://open/schedule
+xcrun simctl launch --terminate-running-process "$device" com.eekrob.eekrdnevnik -active.mode demo -preview.route schedule
 sleep 2
 xcrun simctl io "$device" screenshot out/screenshots/iOS-schedule.png
 test -s out/screenshots/iOS-dashboard.png

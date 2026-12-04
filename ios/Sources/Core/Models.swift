@@ -163,7 +163,8 @@ func dayState(_ rows: [Lesson], _ now: Date, _ clock: StudyClock) -> DayState {
     let end = active.compactMap { $0.endAt(clock) }.max()
     let start = active.compactMap { $0.startAt(clock) }.min()
     let previous = active.compactMap { $0.endAt(clock) }.filter { $0 <= now }.max()
-    let pause = previous.flatMap { last in next?.startAt(clock).map { Int($0.timeIntervalSince(last) / 60) } }
+    let lastEnd = current?.endAt(clock) ?? previous
+    let pause = lastEnd.flatMap { last in next?.startAt(clock).map { max(0, Int($0.timeIntervalSince(last) / 60)) } }
     let state: String
     if current != nil { state = "Идёт занятие" }
     else if next != nil && previous != nil { state = "Перемена" }

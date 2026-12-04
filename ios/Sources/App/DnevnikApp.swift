@@ -125,6 +125,7 @@ struct RootScreen: View {
                         Divider().overlay(palette.border)
                         tabs
                     }
+                    .background(palette.background)
                 }
             }
         }

@@ -85,8 +85,9 @@ fun dayState(rows: List<Lesson>, now: Instant, zone: ZoneId): DayState {
     val end = active.mapNotNull { it.endAt(zone) }.maxOrNull()
     val start = active.mapNotNull { it.startAt(zone) }.minOrNull()
     val previous = active.mapNotNull { it.endAt(zone) }.filter { it <= now }.maxOrNull()
-    val breakMinutes = if (previous != null && next != null)
-        next.startAt(zone)?.let { (it.epochSecond - previous.epochSecond) / 60 } else null
+    val lastEnd = current?.endAt(zone) ?: previous
+    val breakMinutes = if (lastEnd != null && next != null)
+        next.startAt(zone)?.let { ((it.epochSecond - lastEnd.epochSecond) / 60).coerceAtLeast(0) } else null
     val state = when {
         current != null -> "Идёт занятие"
         next != null && previous != null -> "Перемена"
