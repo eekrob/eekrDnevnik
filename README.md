@@ -16,3 +16,9 @@
 | eekrDnevnik-unsigned.ipa | Пакет для подписания в артефактах Actions |
 
 [API](docs/API.md) · [Архитектура](docs/ARCHITECTURE.md) · [Подпись и CI](docs/BUILD.md) · [Статус функций](docs/STATUS.md)
+
+## Демо на iPhone
+
+| Главная и таймер | Расписание и отмена первой пары |
+| --- | --- |
+| ![Главная на симуляторе iPhone](docs/screenshots/ios-dashboard.webp) | ![Расписание на симуляторе iPhone](docs/screenshots/ios-schedule.webp) |
