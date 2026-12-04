@@ -12,7 +12,7 @@ if candidates:
 xcrun simctl boot "$device" || true
 trap 'xcrun simctl shutdown "$device" || true' EXIT
 xcrun simctl bootstatus "$device" -b
-xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
+xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100 || true
 xcrun simctl install "$device" "$app"
 xcrun simctl ui "$device" appearance dark
 xcrun simctl launch "$device" com.eekrob.eekrdnevnik -active.mode demo
