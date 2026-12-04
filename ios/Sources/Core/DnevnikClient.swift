@@ -13,7 +13,7 @@ struct ApiFailure: Error, LocalizedError {
         case 403: return "Дневник.ру ограничил доступ к разделу"
         case 404: return "Дневник.ру не нашёл запрошенные данные"
         case 429: return "Лимит запросов Дневник.ру. Попробуй позже."
-        case 422: return "Не удалось прочитать ответ Дневник.ру"
+        case 422: return "Не удалось прочитать ответ Дневник.ру: \(endpoint)"
         default: return "Дневник.ру вернул HTTP \(status)"
         }
     }
@@ -68,7 +68,7 @@ actor DnevnikClient {
             log.append(Diagnostic(method: label, status: reply.status, durationMs: Int(Date().timeIntervalSince(before) * 1000)))
             if log.count > 60 { log.removeFirst(log.count - 60) }
             if (200...299).contains(reply.status) {
-                guard let body = try? JSONSerialization.jsonObject(with: reply.body) else { throw ApiFailure(status: 422, endpoint: label) }
+                guard let body = try? JSONSerialization.jsonObject(with: reply.body, options: [.fragmentsAllowed]) else { throw ApiFailure(status: 422, endpoint: label) }
                 return body
             }
             let retry = reply.status == 0 || reply.status == 429 || (500...599).contains(reply.status)
@@ -83,30 +83,49 @@ actor DnevnikClient {
         catch let e as ApiFailure where e.status == 403 || e.status == 404 { return nil }
     }
 
+    private func optionalRows(_ label: String, _ path: String, _ token: String, keys: [String]) async throws -> [Record]? {
+        do {
+            guard let raw = try await optional(label, path, token) else { return nil }
+            return try responseRows(raw, keys)
+        } catch let e as ApiFailure where e.status == 422 {
+            log.append(Diagnostic(method: label + " · формат", status: 422, durationMs: 0))
+            return nil
+        }
+    }
+
     func account(_ token: String) async throws -> Account {
-        guard let profile = try await fetch("Профиль", "users/me", token) as? Record, !profile.identifier.isEmpty else {
+        guard let profile = responseRecord(try await fetch("Профиль", "users/me", token), keys: ["user", "profile"]), !profile.identifier.isEmpty else {
             throw ApiFailure(status: 422, endpoint: "Профиль")
         }
-        async let schoolsRaw = optional("Учебные заведения", "users/me/schools", token)
-        async let groupsRaw = optional("Учебные группы", "users/me/edu-groups", token)
-        var groups = try await groupsRaw.map { try rows($0, "eduGroups", "groups") }?.map(normalizeGroup) ?? []
+        async let schoolsRaw = optionalRows("Учебные заведения", "users/me/schools", token, keys: ["schools", "organizations"])
+        async let groupsRaw = optionalRows("Учебные группы", "users/me/edu-groups", token, keys: ["eduGroups", "groups"])
+        var groups = try await groupsRaw?.map(normalizeGroup) ?? []
         if !groups.contains(where: { !$0.id.isEmpty }),
-           let membership = try await optional("Членство в учебных группах", "users/me/school-memberships", token) {
-            groups = try rows(membership, "schools").flatMap { record in
+           let membership = try await optionalRows("Членство в учебных группах", "users/me/school-memberships", token, keys: ["schools", "schoolMemberships", "memberships"]) {
+            groups = membership.flatMap { record in
                 record.array("eduGroupMemberships").compactMap { item in
                     guard let raw = item["eduGroup"] as? Record else { return nil }
                     let result = normalizeGroup(raw)
-                    return StudyGroup(id: result.id, name: result.name, schoolId: result.schoolId.isEmpty ? record.id("school") : result.schoolId)
+                    return StudyGroup(id: result.id, name: result.name, schoolId: result.schoolId.isEmpty ? record.id("schoolId_str", "schoolId", "school") : result.schoolId)
                 }
             }
         }
-        var schools = try await schoolsRaw.map { try rows($0, "schools") }?.compactMap { record in
+        var schools = try await schoolsRaw?.compactMap { record in
             record.identifier.isEmpty ? nil : Institution(id: record.identifier, name: record.text("fullName", "name"))
         } ?? []
         var seen = Set<String>()
         groups = groups.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
         for group in groups where !group.schoolId.isEmpty && !schools.contains(where: { $0.id == group.schoolId }) {
             schools.append(Institution(id: group.schoolId, name: "Учебное заведение группы \(group.name)"))
+        }
+        if let first = groups.first, first.schoolId.isEmpty, schools.isEmpty,
+           let raw = try await optional("Учебное заведение группы", "edu-groups/\(first.id)", token),
+           let details = responseRecord(raw, keys: ["eduGroup", "group"]) {
+            let schoolId = normalizeGroup(details).schoolId
+            if !schoolId.isEmpty {
+                groups[0] = StudyGroup(id: first.id, name: first.name, schoolId: schoolId)
+                schools.append(Institution(id: schoolId, name: "Учебное заведение группы \(first.name)"))
+            }
         }
         let first = groups.first
         let name = profile.text("shortName", "firstName", "username", "login")
@@ -120,12 +139,23 @@ actor DnevnikClient {
     -> (week: StudyWeek, homework: [Homework]?, bells: Data?) {
         let end = clock.shift(date, 6)
         let range = "startDate=\(date)&endDate=\(end)T23:59:59"
-        let raw = account.person.isEmpty ? nil :
-            try await optional("Личное расписание", "persons/\(account.person)/groups/\(account.groupId)/schedules?\(range)", token)
-        let days = try raw.map { try rows($0, "days") }
+        var days: [Record]? = nil
+        var personalLessons: [(Record, Record)]? = nil
+        if !account.person.isEmpty {
+            do {
+                if let raw = try await optionalRows("Личное расписание", "persons/\(account.person)/groups/\(account.groupId)/schedules?\(range)", token, keys: ["days"]) {
+                    let entries = try raw.flatMap { day in try rows(day, "lessons").map { ($0, day) } }
+                    _ = try entries.map { try normalizeLesson($0.0, $0.1, [], clock) }
+                    days = raw
+                    personalLessons = entries
+                }
+            } catch let e as ApiFailure where e.status == 422 {
+                log.append(Diagnostic(method: "Личное расписание · формат", status: 422, durationMs: 0))
+            }
+        }
         let lessons: [(Record, Record)]
-        if let days {
-            lessons = try days.flatMap { day in try rows(day, "lessons").map { ($0, day) } }
+        if let personalLessons {
+            lessons = personalLessons
         } else {
             let source = try await fetch("Расписание группы", "edu-groups/\(account.groupId)/lessons/\(date)/\(end)T23:59:59", token)
             lessons = try rows(source, "lessons").map { ($0, [:]) }
@@ -203,13 +233,24 @@ extension Dictionary where Key == String, Value == Any {
     }
     func array(_ key: String) -> [Record] { self[key] as? [Record] ?? [] }
 }
-func rows(_ raw: Any, _ keys: String...) throws -> [Record] {
-    if let array = raw as? [Record] { return array }
-    if let record = raw as? Record {
-        for key in keys { if let array = record[key] as? [Record] { return array } }
+func responseRecord(_ raw: Any, keys: [String], depth: Int = 0) -> Record? {
+    guard depth < 5, let record = raw as? Record else { return nil }
+    if !record.identifier.isEmpty { return record }
+    for key in keys + ["data", "result", "response"] {
+        if let child = record[key], let found = responseRecord(child, keys: keys, depth: depth + 1) { return found }
     }
-    throw ApiFailure(status: 422, endpoint: "Формат ответа")
+    return nil
 }
+func responseRows(_ raw: Any, _ keys: [String], depth: Int = 0) throws -> [Record] {
+    if let array = raw as? [Record] { return array }
+    if depth < 5, let record = raw as? Record {
+        for key in keys + ["items", "Items", "data", "result", "response"] {
+            if let child = record[key], let array = try? responseRows(child, keys, depth: depth + 1) { return array }
+        }
+    }
+    throw ApiFailure(status: 422, endpoint: keys.first ?? "Формат ответа")
+}
+func rows(_ raw: Any, _ keys: String...) throws -> [Record] { try responseRows(raw, keys) }
 private func normalizeGroup(_ record: Record) -> StudyGroup {
     let name = record.text("fullName", "name")
     return StudyGroup(id: record.identifier, name: name.isEmpty ? "Учебная группа" : name,
