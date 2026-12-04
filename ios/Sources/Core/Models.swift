@@ -1,0 +1,239 @@
+import Foundation
+
+struct Institution: Codable, Identifiable, Sendable { let id: String; let name: String }
+struct Group: Codable, Identifiable, Sendable { let id: String; let name: String; let schoolId: String }
+struct Account: Codable, Identifiable, Sendable {
+    let id: String
+    let person: String
+    let name: String
+    let groups: [Group]
+    let schools: [Institution]
+    var schoolId: String
+    var groupId: String
+    var cacheKey: String { "\(id)-\(groupId)-\(schoolId)" }
+}
+
+struct Lesson: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    var date: String
+    var number: Int
+    var name: String
+    var start = ""
+    var end = ""
+    var room = ""
+    var teacher = ""
+    var cancelled = false
+    var teacherIds: String? = nil
+    var details: String {
+        let time = [start, end].filter { !$0.isEmpty }.joined(separator: "–")
+        return [time, room, teacher].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    func startAt(_ clock: StudyClock) -> Date? { clock.at(date, start) }
+    func endAt(_ clock: StudyClock) -> Date? { clock.at(date, end) }
+}
+
+struct Grade: Codable, Identifiable, Sendable {
+    let id: String
+    let subject: String
+    let value: String
+    let date: String
+    var weight: Double? = nil
+    var included = true
+}
+struct Attachment: Codable, Sendable { let name: String; let url: String }
+struct Homework: Codable, Identifiable, Sendable {
+    let id: String
+    let subject: String
+    let text: String
+    let date: String
+    var attachments = [Attachment]()
+    var priority = 0
+}
+struct Change: Codable, Identifiable, Sendable {
+    let date: Int64
+    let kinds: [String]
+    let before: Lesson?
+    let after: Lesson?
+    var id: String { "\(date)-\(before?.id ?? "")-\(after?.id ?? "")-\(kinds.joined())" }
+}
+struct StudyWeek: Codable, Sendable {
+    let source: String
+    var rows: [Lesson]
+    let fetched: Int64
+}
+struct Diagnostic: Codable, Sendable {
+    let method: String
+    let status: Int
+    let durationMs: Int
+}
+struct Snapshot: Codable, Sendable {
+    var weeks = [String: StudyWeek]()
+    var grades = [Grade]()
+    var homework = [Homework]()
+    var changes = [Change]()
+    var notes = [String: String]()
+    var done = Set<String>()
+    var localTasks = [Homework]()
+    var lastSync: Int64 = 0
+    var optionalSync: Int64 = 0
+    var lessons: [Lesson] { weeks.values.flatMap(\.rows).sorted(by: lessonOrder) }
+    var tasks: [Homework] { (homework + localTasks).sorted { $0.date < $1.date } }
+}
+struct Preferences: Codable, Sendable {
+    var theme = "System"
+    var zone = ""
+    var pairs = true
+    var notifications = false
+    var leadMinutes = 10
+    var quiet = false
+    var biometric = false
+    var accent = ""
+    var opacity = 1.0
+    var compact = false
+    var motion = true
+    var haptics = true
+    var dashboard = ["live", "schedule", "changes", "grades", "homework"]
+    var clock: StudyClock { StudyClock(zone: TimeZone(identifier: zone) ?? .current) }
+}
+
+func lessonOrder(_ a: Lesson, _ b: Lesson) -> Bool {
+    (a.date, a.start.isEmpty ? "99:99" : a.start, a.number, a.id) <
+        (b.date, b.start.isEmpty ? "99:99" : b.start, b.number, b.id)
+}
+
+func epochMs(_ date: Date = Date()) -> Int64 { Int64(date.timeIntervalSince1970 * 1000) }
+
+struct StudyClock: Sendable {
+    let zone: TimeZone
+    private var calendar: Calendar {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = zone
+        value.firstWeekday = 2
+        return value
+    }
+    func day(_ date: Date) -> String {
+        let fields = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", fields.year ?? 0, fields.month ?? 0, fields.day ?? 0)
+    }
+    func at(_ day: String, _ time: String) -> Date? {
+        let d = day.split(separator: "-").compactMap { Int($0) }
+        let t = time.split(separator: ":").compactMap { Int($0) }
+        guard d.count == 3, t.count == 2, (0...23).contains(t[0]), (0...59).contains(t[1]) else { return nil }
+        let result = calendar.date(from: DateComponents(year: d[0], month: d[1], day: d[2], hour: t[0], minute: t[1]))
+        guard let result, self.day(result) == day else { return nil }
+        return result
+    }
+    func shift(_ day: String, _ days: Int) -> String {
+        guard let date = at(day, "12:00"), let shifted = calendar.date(byAdding: .day, value: days, to: date) else { return day }
+        return self.day(shifted)
+    }
+    func weekday(_ day: String) -> Int? { at(day, "12:00").map { calendar.component(.weekday, from: $0) - 1 } }
+    func monday(_ day: String) -> String { shift(day, -(((weekday(day) ?? 0) + 6) % 7)) }
+    func firstMonth(_ day: String) -> String { String(day.prefix(7)) + "-01" }
+    func month(_ day: String, _ change: Int) -> String {
+        guard let date = at(firstMonth(day), "12:00"),
+              let shifted = calendar.date(byAdding: .month, value: change, to: date) else { return day }
+        return self.day(shifted)
+    }
+}
+
+struct DayState {
+    let current: Lesson?
+    let next: Lesson?
+    let nextDay: Lesson?
+    let active: [Lesson]
+    let cancelled: Int
+    let target: Date?
+    let progress: Double
+    let dayProgress: Double
+    let state: String
+    let remaining: Int
+    let breakMinutes: Int?
+}
+func dayState(_ rows: [Lesson], _ now: Date, _ clock: StudyClock) -> DayState {
+    let date = clock.day(now)
+    let today = rows.filter { $0.date == date }
+    let active = today.filter { !$0.cancelled }.sorted(by: lessonOrder)
+    let current = active.first { lesson in
+        guard let start = lesson.startAt(clock), let end = lesson.endAt(clock) else { return false }
+        return start <= now && now < end
+    }
+    let next = active.first { $0.startAt(clock).map { $0 > now } ?? false }
+    let nextDay = rows.filter { $0.date > date && !$0.cancelled }.min(by: lessonOrder)
+    let end = active.compactMap { $0.endAt(clock) }.max()
+    let start = active.compactMap { $0.startAt(clock) }.min()
+    let previous = active.compactMap { $0.endAt(clock) }.filter { $0 <= now }.max()
+    let pause = previous.flatMap { last in next?.startAt(clock).map { Int($0.timeIntervalSince(last) / 60) } }
+    let state: String
+    if current != nil { state = "Идёт занятие" }
+    else if next != nil && previous != nil { state = "Перемена" }
+    else if next != nil { state = "До начала занятий" }
+    else if today.isEmpty { state = "На сегодня занятий нет" }
+    else if active.isEmpty { state = "Все занятия отменены" }
+    else if active.contains(where: { $0.start.isEmpty || $0.end.isEmpty }) { state = "Уточни время занятий" }
+    else { state = "Учебный день закончился" }
+    func fraction(_ start: Date?, _ end: Date?) -> Double {
+        guard let start, let end, end > start else { return 0 }
+        return min(1, max(0, now.timeIntervalSince(start) / end.timeIntervalSince(start)))
+    }
+    return DayState(current: current, next: next, nextDay: nextDay, active: active,
+                    cancelled: today.count - active.count, target: current?.endAt(clock) ?? next?.startAt(clock),
+                    progress: fraction(current?.startAt(clock), current?.endAt(clock)),
+                    dayProgress: fraction(start, end), state: state,
+                    remaining: active.filter { $0.endAt(clock).map { $0 > now } ?? true }.count, breakMinutes: pause)
+}
+func differences(_ before: [Lesson], _ after: [Lesson], _ date: Int64) -> [Change] {
+    let old = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+    let current = Set(after.map(\.id))
+    let changes = after.compactMap { lesson -> Change? in
+        guard let previous = old[lesson.id] else { return Change(date: date, kinds: ["Добавлено"], before: nil, after: lesson) }
+        var kinds = [String]()
+        if previous.cancelled != lesson.cancelled { kinds.append(lesson.cancelled ? "Отмена" : "Восстановление") }
+        if previous.number != lesson.number || previous.date != lesson.date { kinds.append("Перенос") }
+        if previous.start != lesson.start || previous.end != lesson.end { kinds.append("Время") }
+        if previous.name != lesson.name { kinds.append("Замена предмета") }
+        if previous.room != lesson.room { kinds.append("Кабинет") }
+        if previous.teacher != lesson.teacher || previous.teacherIds != lesson.teacherIds { kinds.append("Преподаватель") }
+        return kinds.isEmpty ? nil : Change(date: date, kinds: kinds, before: previous, after: lesson)
+    }
+    return changes + before.filter { !current.contains($0.id) }.map { Change(date: date, kinds: ["Убрано из расписания"], before: $0, after: nil) }
+}
+func average(_ grades: [Grade]) -> Double? {
+    let numbers = grades.compactMap { mark -> (Double, Double)? in
+        guard mark.included, let value = Int(mark.value), (1...5).contains(value) else { return nil }
+        let weight = mark.weight.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? 1
+        return (Double(value), weight)
+    }
+    guard !numbers.isEmpty else { return nil }
+    return numbers.reduce(0) { $0 + $1.0 * $1.1 } / numbers.reduce(0) { $0 + $1.1 }
+}
+func pageCount(_ count: Int, _ capacity: Int) -> Int { max(1, (count + capacity - 1) / capacity) }
+func pageOf<T>(_ list: [T], _ page: Int, _ capacity: Int) -> [T] {
+    let offset = min(max(0, page), pageCount(list.count, capacity) - 1) * capacity
+    return Array(list.dropFirst(offset).prefix(capacity))
+}
+enum OAuth {
+    static func token(_ input: String, expectedState: String? = nil) -> String? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate: String
+        if value.contains("://") {
+            guard let url = URLComponents(string: value) else { return nil }
+            if expectedState != nil {
+                guard url.scheme == "eekrdnevnik", url.host == "oauth", url.path == "/callback" else { return nil }
+            }
+            var items = url.queryItems ?? []
+            if let fragment = url.percentEncodedFragment, let extra = URLComponents(string: "https://example.invalid/?" + fragment)?.queryItems {
+                items += extra
+            }
+            func entries(_ key: String) -> [String] { items.filter { $0.name == key }.compactMap(\.value) }
+            guard entries("error").isEmpty, entries("access_token").count == 1,
+                  expectedState == nil || entries("state") == expectedState.map({ [$0] }) else { return nil }
+            candidate = entries("access_token")[0]
+        } else {
+            guard expectedState == nil else { return nil }
+            candidate = value
+        }
+        let forbidden = CharacterSet.whitespacesAndNewlines.union(.controlCharacters).union(CharacterSet(charactersIn: ":/&?#"))
+        return (8...4096).contains(candidate.count) && candidate.rangeOfCharacter(from: forbidden) == nil ? candidate : nil
+    }
+}

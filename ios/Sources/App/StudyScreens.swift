@@ -1,0 +1,326 @@
+import ActivityKit
+import Charts
+import SwiftUI
+
+struct GradesScreen: View {
+    @ObservedObject var store: DnevnikStore
+    @Environment(\.eekr) private var palette
+    @State private var subject = "Все предметы"
+    @State private var span = 30
+    @State private var target = "4,5"
+    private var rows: [Grade] {
+        let clock = store.prefs.clock
+        let from = clock.shift(clock.day(Date()), 1 - span)
+        return store.data.grades.filter { (subject == "Все предметы" || $0.subject == subject) &&
+            ($0.date.isEmpty ? span == 30 : String($0.date.prefix(10)) >= from) }
+    }
+    var body: some View {
+        let grades = rows
+        let subjects = ["Все предметы"] + Set(store.data.grades.map(\.subject)).sorted()
+        let grouped = Dictionary(grouping: grades, by: \.subject)
+        ScreenPages {
+            Text("Оценки").font(EekrType.brand(23, .title))
+            HStack {
+                Menu(subject) { ForEach(subjects, id: \.self) { name in Button(name) { subject = name } } }
+                Spacer()
+                Menu("\(span) дней") { ForEach([7, 14, 30], id: \.self) { days in Button("\(days) дней") { span = days } } }
+            }
+            if grades.isEmpty { EekrEmpty(title: "Оценок за период нет", detail: "Проверь выбранный предмет и доступ к разделу.") }
+            else {
+                EekrCard(glass: true) {
+                    EekrCaption("Средний балл · расчёт по кэшу")
+                    Text(average(grades).map(formattedAverage) ?? "—")
+                        .font(EekrType.brand(32, .largeTitle)).foregroundStyle(palette.accent)
+                    Chart((1...5).map { value in Distribution(value: value, count: grades.filter { $0.value == String(value) }.count) }) { data in
+                        BarMark(x: .value("Оценка", String(data.value)), y: .value("Количество", data.count))
+                            .foregroundStyle(palette.accent)
+                    }.frame(height: 110)
+                }
+                ForEach(grouped.keys.sorted(), id: \.self) { name in
+                    EekrCard {
+                        Text(name).font(EekrType.brand(14))
+                        if let score = average(grouped[name] ?? []) { EekrCaption("Средний балл · \(formattedAverage(score))") }
+                        ForEach(grouped[name] ?? []) { mark in
+                            Text("\(mark.value) · \(mark.date.prefix(10))" + (mark.weight.map { " · вес \(formattedAverage($0))" } ?? ""))
+                        }
+                    }
+                }
+                EekrCard {
+                    Text("Калькулятор оценок").font(EekrType.brand(14))
+                    EekrField(label: "Желаемый средний балл", value: $target).keyboardType(.decimalPad)
+                    let goal = Double(target.replacingOccurrences(of: ",", with: "."))
+                    if let goal, (1...5).contains(goal), let count = (0...100).first(where: { count in
+                        let later = (0..<count).map { Grade(id: "forecast-\($0)", subject: subject, value: "5", date: "") }
+                        return (average(grades + later) ?? 0) >= goal
+                    }) { EekrCaption("Пятёрок с весом 1 для цели: \(count)") }
+                    else { EekrCaption("Цель недостижима в пределах 100 пятёрок") }
+                }
+            }
+        }
+    }
+    private struct Distribution: Identifiable {
+        let value: Int
+        let count: Int
+        var id: Int { value }
+    }
+}
+
+struct HomeworkScreen: View {
+    @ObservedObject var store: DnevnikStore
+    @Environment(\.eekr) private var palette
+    @State private var filter = "Все"
+    @State private var grouping = "По сроку"
+    @State private var query = ""
+    @State private var showingEditor = false
+    var body: some View {
+        let tasks = store.data.tasks
+        let completed = store.data.done
+        let visible = tasks.filter { task in
+            (query.isEmpty || task.subject.localizedCaseInsensitiveContains(query) || task.text.localizedCaseInsensitiveContains(query)) &&
+                (filter == "Все" || completed.contains(task.id) == (filter == "Выполненные"))
+        }
+        let groups = Dictionary(grouping: visible) { task in grouping == "По предмету" ? task.subject : task.date.isEmpty ? "Без срока" : task.date }
+        ScreenPages {
+            Text("Задания").font(EekrType.brand(23, .title))
+            EekrCaption("Выполнено \(tasks.filter { completed.contains($0.id) }.count) из \(tasks.count) · отметки хранятся на устройстве")
+            EekrField(label: "Поиск", value: $query)
+            HStack(spacing: 18) {
+                Menu(filter) { ForEach(["Все", "В работе", "Выполненные"], id: \.self) { option in Button(option) { filter = option } } }
+                Menu(grouping) { ForEach(["По сроку", "По предмету"], id: \.self) { option in Button(option) { grouping = option } } }
+            }
+            Button("Добавить своё задание") { showingEditor = true }.buttonStyle(EekrButtonStyle(emphasized: true))
+            if groups.isEmpty { EekrEmpty(title: "Заданий нет") }
+            ForEach(groups.keys.sorted(), id: \.self) { title in
+                EekrCaption(title, tone: palette.accent)
+                ForEach(groups[title] ?? []) { task in
+                    EekrCard {
+                        Toggle(task.subject, isOn: Binding(get: { completed.contains(task.id) }, set: { checked in
+                            store.edit { data in if checked { data.done.insert(task.id) } else { data.done.remove(task.id) } }
+                        })).tint(palette.success)
+                        Text(task.text)
+                        if task.priority > 0 { EekrCaption("Приоритет", tone: palette.warning) }
+                        EekrCaption(task.date + (task.id.hasPrefix("local-") ? " · Личное" : ""))
+                        ForEach(task.attachments.indices, id: \.self) { index in
+                            let attachment = task.attachments[index]
+                            if let url = URL(string: attachment.url), url.scheme == "https" { Link(attachment.name, destination: url) }
+                        }
+                        if task.id.hasPrefix("local-") {
+                            Button("Удалить", role: .destructive) {
+                                store.edit { $0.localTasks.removeAll { $0.id == task.id }; $0.done.remove(task.id) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showingEditor) {
+            HomeworkEditor(store: store, date: store.prefs.clock.day(Date()))
+        }
+    }
+}
+
+struct HomeworkEditor: View {
+    @ObservedObject var store: DnevnikStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var subject = ""
+    @State private var text = ""
+    @State private var due: String
+    @State private var priority = false
+    init(store: DnevnikStore, date: String) { self.store = store; _due = State(initialValue: date) }
+    var body: some View {
+        NavigationStack {
+            ScreenPages {
+                EekrField(label: "Предмет или название", value: $subject)
+                EekrField(label: "Подробности", value: $text, multiline: true)
+                EekrField(label: "Срок (ГГГГ-ММ-ДД)", value: $due)
+                Toggle("Высокий приоритет", isOn: $priority)
+                Button("Сохранить") {
+                    let task = Homework(id: "local-" + UUID().uuidString, subject: subject, text: text, date: due, priority: priority ? 1 : 0)
+                    store.edit { $0.localTasks.append(task) }
+                    dismiss()
+                }.buttonStyle(EekrButtonStyle(emphasized: true))
+                .disabled(subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.prefs.clock.at(due, "12:00") == nil)
+            }
+            .navigationTitle("Личное задание").toolbar { Button("Закрыть") { dismiss() } }
+        }
+    }
+}
+
+struct SettingsScreen: View {
+    @ObservedObject var store: DnevnikStore
+    @Binding var unlocked: Bool
+    @Environment(\.eekr) private var palette
+    @State private var linking = false
+    @State private var signingOut = false
+    @State private var zone = ""
+    @State private var message = ""
+    @State private var diagnostics = false
+    @State private var order = false
+    @State private var importing = false
+    @State private var settingsInput = ""
+    @State private var profiles = false
+
+    var body: some View {
+        ScreenPages {
+            Text("Настройки").font(EekrType.brand(23, .title))
+            accounts
+            if linking { ConnectCard(store: store) }
+            appearance
+            system
+            links
+        }
+        .onAppear { zone = store.prefs.zone }
+        .onChange(of: store.prefs.zone) { _, value in zone = value }
+        .confirmationDialog("Удалить аккаунт с устройства?", isPresented: $signingOut, titleVisibility: .visible) {
+            Button("Удалить аккаунт", role: .destructive) { store.signOut() }
+            Button("Отмена", role: .cancel) {}
+        } message: { Text("Будут удалены токен, кэш, история и локальные заметки аккаунта.") }
+        .sheet(isPresented: $importing) {
+            NavigationStack {
+                ScreenPages {
+                    EekrField(label: "JSON настроек", value: $settingsInput, multiline: true)
+                    Button("Импортировать") {
+                        if store.importSettings(settingsInput) { importing = false; settingsInput = ""; message = "" }
+                        else { message = "Формат настроек не поддерживается" }
+                    }.buttonStyle(EekrButtonStyle(emphasized: true))
+                    if !message.isEmpty { EekrCaption(message, tone: palette.error) }
+                }.navigationTitle("Импорт").toolbar { Button("Закрыть") { importing = false } }
+            }
+        }
+        .sheet(isPresented: $profiles) { WidgetProfilesScreen() }
+    }
+    private var accounts: some View {
+        EekrCard {
+            Text("Аккаунты").font(EekrType.brand(14))
+            if let account = store.account {
+                Text(account.name)
+                Menu(account.groups.first { $0.id == account.groupId }?.name ?? "Учебная группа") {
+                    ForEach(account.groups) { group in Button(group.name) { store.select(group: group.id) } }
+                }.disabled(account.groups.isEmpty)
+                Menu(account.schools.first { $0.id == account.schoolId }?.name ?? "Учебное заведение") {
+                    ForEach(account.schools) { school in
+                        Button(school.name) {
+                            store.select(group: account.groups.first { $0.schoolId == school.id }?.id ?? account.groupId, school: school.id)
+                        }
+                    }
+                }.disabled(account.schools.isEmpty)
+                Button("Удалить аккаунт с устройства", role: .destructive) { signingOut = true }
+            }
+            ForEach(store.accounts.filter { $0.id != store.account?.id }) { account in
+                Button(account.name) { store.choose(account.id); Task { await store.refresh() } }.buttonStyle(EekrButtonStyle())
+            }
+            Button(linking ? "Свернуть вход" : "Подключить аккаунт") { linking.toggle() }.buttonStyle(EekrButtonStyle())
+            HStack {
+                Button("Демо") { store.choose("demo"); store.route = "home" }
+                Button("Ручной режим") { store.choose("manual"); store.route = "schedule" }
+            }.buttonStyle(EekrButtonStyle())
+        }
+    }
+    private var appearance: some View {
+        EekrCard {
+            Text("Оформление и время").font(EekrType.brand(14))
+            Menu(store.prefs.theme) {
+                ForEach(["System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass"], id: \.self) { theme in
+                    Button(theme) { store.configure { $0.theme = theme } }
+                }
+            }
+            Menu("Цвет акцента") {
+                let options = [("Фирменный", ""), ("Зелёный", "B4CE96"), ("Красный", "FF8886"), ("Синий", "9DBBFF")]
+                ForEach(options.indices, id: \.self) { i in Button(options[i].0) { store.configure { $0.accent = options[i].1 } } }
+            }
+            EekrCaption("Непрозрачность панелей")
+            Slider(value: binding(\.opacity), in: 0.45...1, step: 0.05)
+            Toggle("Компактный интерфейс", isOn: binding(\.compact))
+            Toggle("Анимации", isOn: binding(\.motion))
+            Toggle("Тактильный отклик", isOn: binding(\.haptics))
+            Toggle("Называть занятия парами", isOn: binding(\.pairs))
+            EekrField(label: "Часовой пояс · Asia/Omsk", value: $zone).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Применить часовой пояс") {
+                guard zone.isEmpty || TimeZone(identifier: zone) != nil else { message = "Проверь название пояса"; return }
+                store.configure { $0.zone = zone }
+                message = ""
+                Task { await store.refresh() }
+            }.buttonStyle(EekrButtonStyle())
+            if !message.isEmpty { EekrCaption(message, tone: palette.warning) }
+            Button("Блоки главной") { order.toggle() }.buttonStyle(EekrButtonStyle())
+            if order { dashboardOrder }
+        }
+    }
+    private var system: some View {
+        EekrCard {
+            Text("Уведомления и защита").font(EekrType.brand(14))
+            Toggle("Напоминания об учёбе", isOn: Binding(get: { store.prefs.notifications }, set: { enabled in
+                Task {
+                    if !enabled { store.configure { $0.notifications = false }; return }
+                    let granted = await StudyNotifications.request()
+                    store.configure { $0.notifications = granted }
+                    if !granted { message = "Разреши уведомления в настройках iOS" }
+                }
+            }))
+            Toggle("Тихий режим", isOn: binding(\.quiet))
+            Menu("За \(store.prefs.leadMinutes) мин") {
+                ForEach([1, 5, 10, 15, 30, 60], id: \.self) { value in Button("\(value) мин") { store.configure { $0.leadMinutes = value } } }
+            }
+            if DeviceProtection.available() {
+                Toggle("Face ID, Touch ID или код", isOn: Binding(get: { store.prefs.biometric }, set: { enabled in
+                    Task {
+                        guard await DeviceProtection.unlock() else { return }
+                        unlocked = true
+                        store.configure { $0.biometric = enabled }
+                    }
+                }))
+            }
+            if !store.prefs.biometric {
+                Button("Запустить eekr Live") {
+                    do { try LiveController.start(store.data, store.prefs.clock); message = "" }
+                    catch { message = error.localizedDescription }
+                }.buttonStyle(EekrButtonStyle())
+            }
+            Button("Остановить eekr Live") { Task { await LiveController.stop() } }.buttonStyle(EekrButtonStyle())
+        }
+    }
+    private var links: some View {
+        EekrCard {
+            Text("Система").font(EekrType.brand(14))
+            Button("Профили виджетов") { profiles = true }.buttonStyle(EekrButtonStyle())
+            EekrCaption("Добавь eekrDnevnik в редакторе экрана «Домой». В настройках виджета можно выбрать отдельный профиль.")
+            EekrCaption("В приложении «Команды» добавь действие eekrDnevnik и назови команду своей голосовой фразой.")
+            Button("Центр изменений") { store.route = "changes" }.buttonStyle(EekrButtonStyle())
+            Button("Диагностика") { diagnostics.toggle() }.buttonStyle(EekrButtonStyle())
+            if diagnostics {
+                Text("API v2 · Кэш \(store.cacheSize / 1024) КБ").font(EekrType.mono())
+                EekrCaption("Live Activities · \(Activity<StudyActivity>.activities.count) · App Group \(WidgetSnapshot.url == nil ? "недоступна" : "доступна")")
+                ForEach(Array(store.diagnostics.suffix(12).enumerated()), id: \.offset) { _, entry in
+                    EekrCaption("\(entry.method) · \(entry.status) · \(entry.durationMs) мс")
+                }
+                ShareLink(item: store.exportDiagnostics()) { Text("Экспорт отчёта") }
+            }
+            ShareLink(item: store.exportSettings()) { Text("Экспорт настроек") }
+            Button("Импорт настроек") { importing = true }
+            if let url = URL(string: "https://github.com/eekrob/eekrDnevnik/releases") { Link("Релизы GitHub", destination: url) }
+            EekrCaption("eekrDnevnik \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0") · Неофициальный клиент")
+        }
+    }
+    private var dashboardOrder: some View {
+        let labels = ["live": "Текущее занятие", "schedule": "Учебный день", "changes": "Изменения", "grades": "Оценки", "homework": "Задания"]
+        let items = store.prefs.dashboard
+        let displayed = items + labels.keys.filter { !items.contains($0) }.sorted()
+        return VStack {
+            ForEach(displayed, id: \.self) { key in
+                HStack {
+                    Toggle(labels[key] ?? key, isOn: Binding(get: { store.prefs.dashboard.contains(key) }, set: { enabled in
+                        store.configure { if enabled { $0.dashboard.append(key) } else { $0.dashboard.removeAll { $0 == key } } }
+                    }))
+                    if let index = items.firstIndex(of: key), index > 0 {
+                        Button { store.configure { $0.dashboard.swapAt(index, index - 1) } } label: {
+                            Image(systemName: "chevron.up")
+                        }.accessibilityLabel("Поднять блок")
+                    }
+                }
+            }
+        }
+    }
+    private func binding<T>(_ path: WritableKeyPath<Preferences, T>) -> Binding<T> {
+        Binding(get: { store.prefs[keyPath: path] }, set: { value in store.configure { $0[keyPath: path] = value } })
+    }
+}

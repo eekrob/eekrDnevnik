@@ -1,0 +1,5 @@
+{
+  "dark": {"background":"1C1B19","surface":"272522","raised":"322F29","border":"453F34","accent":"EED5A0","text":"F1E2BF","muted":"BCB29C","success":"B4CE96","warning":"F4B091","error":"FF8886"},
+  "light": {"background":"F7F1E6","surface":"FFF9ED","raised":"EEE3CE","border":"CBBEA5","accent":"815A23","text":"28231D","muted":"655744","success":"356447","warning":"8E500B","error":"AC303A"},
+  "geometry": {"card":16,"control":11,"spacing":12,"inset":18,"animationMs":180}
+}

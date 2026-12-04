@@ -1,0 +1,141 @@
+package com.eekrob.eekrdnevnik
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+@Composable fun GradesScreen(state: AppState) {
+    val today = LocalDate.now(state.prefs.zoneId())
+    var subject by remember { mutableStateOf("Все предметы") }
+    var span by remember { mutableIntStateOf(30) }
+    var target by remember { mutableStateOf("4.5") }
+    val all = state.data.grades
+    val available = listOf("Все предметы") + all.map(Grade::subject).distinct().sorted()
+    val rows = all.filter {
+        (subject == "Все предметы" || it.subject == subject) &&
+            runCatching { LocalDate.parse(it.date.take(10)) >= today.minusDays(span.toLong() - 1) }.getOrDefault(span == 30)
+    }
+    Pages {
+        item {
+            Text("Оценки", style = MaterialTheme.typography.titleLarge)
+            EekrMenu(subject, available, { it }) { subject = it }
+            EekrMenu("$span дней", listOf(7, 14, 30), { "$it дней" }) { span = it }
+        }
+        if (rows.isEmpty()) item { EekrEmpty("Оценок за период нет", "Проверь выбранный предмет и доступ к разделу.") }
+        else item {
+            EekrCard(glass = true) {
+                Caption("Средний балл · расчёт по кэшу")
+                Text(average(rows)?.let(::formatAverage) ?: "—", color = Eekr.current.accent,
+                    fontFamily = EekrBrand.current, fontSize = 32.sp)
+                (5 downTo 1).forEach { grade ->
+                    val count = rows.count { it.value == grade.toString() }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Caption("$grade × $count")
+                        EekrProgress(count.toFloat() / rows.size, Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        rows.groupBy(Grade::subject).toSortedMap().forEach { (name, marks) ->
+            item {
+                EekrCard {
+                    Text(name, style = MaterialTheme.typography.titleMedium)
+                    average(marks)?.let { Caption("Средний балл · ${formatAverage(it)}") }
+                    marks.forEach { mark -> Text("${mark.value} · ${mark.date.take(10)}${mark.weight?.let { " · вес $it" }.orEmpty()}") }
+                }
+            }
+        }
+        if (rows.isNotEmpty()) item {
+            EekrCard {
+                Text("Калькулятор оценок", style = MaterialTheme.typography.titleMedium)
+                EekrField(target, { target = it }, "Желаемый средний балл")
+                val needed = target.replace(',', '.').toDoubleOrNull()
+                val result = needed?.takeIf { it in 1.0..5.0 }?.let { goal ->
+                    (0..100).firstOrNull { count ->
+                        val future = List(count) { index -> Grade("forecast-$index", subject, "5", "") }
+                        (average(rows + future) ?: 0.0) >= goal
+                    }
+                }
+                Caption(result?.let { "Пятёрок с весом 1 для цели: $it" } ?: "Цель недостижима в пределах 100 пятёрок")
+            }
+        }
+    }
+}
+
+@Composable fun HomeworkScreen(state: AppState) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = context.dnevnik
+    var query by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("Все") }
+    var grouping by remember { mutableStateOf("По сроку") }
+    var add by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
+    var date by remember { mutableStateOf(LocalDate.now(state.prefs.zoneId()).toString()) }
+    var important by remember { mutableStateOf(false) }
+    val list = state.data.tasks.filter {
+        (query.isBlank() || it.subject.contains(query, true) || it.text.contains(query, true)) &&
+            (filter == "Все" || (it.id in state.data.done) == (filter == "Выполненные"))
+    }
+    val groups = if (grouping == "По предмету") list.groupBy(Homework::subject).toSortedMap()
+                 else list.groupBy { it.date.ifBlank { "Без срока" } }
+    Pages {
+        item {
+            Text("Задания", style = MaterialTheme.typography.titleLarge)
+            Caption("Выполнено ${state.data.tasks.count { it.id in state.data.done }} из ${state.data.tasks.size} · отметки хранятся на устройстве")
+            EekrField(query, { query = it }, "Поиск")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EekrMenu(filter, listOf("Все", "В работе", "Выполненные"), { it }) { filter = it }
+                EekrMenu(grouping, listOf("По сроку", "По предмету"), { it }) { grouping = it }
+            }
+            EekrButton("Добавить своё задание", primary = true) { add = true }
+        }
+        if (groups.isEmpty()) item { EekrEmpty("Заданий нет") }
+        groups.forEach { (group, rows) ->
+            item { Caption(group, Eekr.current.accent) }
+            items(rows, key = { it.id }) { row ->
+                EekrCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(row.id in state.data.done, { completed -> scope.launch {
+                            store.editData { data -> data.copy(done = if (completed) data.done + row.id else data.done - row.id) }
+                        } })
+                        Text(row.subject, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(row.text)
+                    if (row.priority > 0) Caption("Приоритет", Eekr.current.warning)
+                    Caption(row.date.ifBlank { "Без срока" } + if (row.id.startsWith("local-")) " · Личное" else "")
+                    row.attachments.forEach { file -> EekrButton(file.name) {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(file.url))) }
+                    } }
+                    if (row.id.startsWith("local-")) TextButton({ scope.launch {
+                        store.editData { data -> data.copy(localTasks = data.localTasks.filterNot { it.id == row.id }, done = data.done - row.id) }
+                    } }) { Text("Удалить") }
+                }
+            }
+        }
+    }
+    if (add) AlertDialog(onDismissRequest = { add = false }, title = { Text("Новое задание") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            EekrField(name, { name = it }, "Предмет или название")
+            EekrField(text, { text = it }, "Подробности", multiline = true)
+            EekrField(date, { date = it }, "Срок (ГГГГ-ММ-ДД)")
+            EekrToggle("Высокий приоритет", important) { important = it }
+        }
+    }, confirmButton = { TextButton({
+        val task = Homework(manualId(), name.trim(), text.trim(), date, priority = if (important) 1 else 0)
+        scope.launch { store.editData { it.copy(localTasks = it.localTasks + task) } }
+        add = false; name = ""; text = ""; important = false
+    }, enabled = name.isNotBlank() && runCatching { LocalDate.parse(date) }.isSuccess) { Text("Сохранить") } },
+        dismissButton = { TextButton({ add = false }) { Text("Закрыть") } })
+}

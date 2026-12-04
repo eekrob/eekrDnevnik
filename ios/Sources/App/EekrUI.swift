@@ -1,0 +1,178 @@
+import SwiftUI
+import CoreText
+
+struct EekrPalette {
+    let background: Color
+    let surface: Color
+    let raised: Color
+    let border: Color
+    let accent: Color
+    let text: Color
+    let muted: Color
+    let success: Color
+    let warning: Color
+    let error: Color
+    let radius: CGFloat
+    let control: CGFloat
+    let spacing: CGFloat
+    let inset: CGFloat
+    let opacity: Double
+    let animation: Double
+    let glass: Bool
+
+    private static let tokens: [String: Any] = {
+        guard let url = Bundle.main.url(forResource: "eekr", withExtension: "json"),
+              let data = try? Data(contentsOf: url), let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [:] }
+        return parsed
+    }()
+
+    init(_ preferences: Preferences = Preferences(), light: Bool = false) {
+        let source = Self.tokens[light ? "light" : "dark"] as? [String: String] ?? [:]
+        let size = Self.tokens["geometry"] as? [String: Double] ?? [:]
+        func color(_ name: String, _ fallback: String) -> Color { Color(eekrHex: source[name] ?? fallback) }
+        background = preferences.theme == "eekr AMOLED" ? .black : color("background", "1C1B19")
+        surface = color("surface", "272522")
+        raised = color("raised", "322F29")
+        border = color("border", "453F34")
+        accent = preferences.accent.isEmpty ? color("accent", "EED5A0") : Color(eekrHex: preferences.accent)
+        text = color("text", "F1E2BF")
+        muted = color("muted", "BCB29C")
+        success = color("success", "B4CE96")
+        warning = color("warning", "F4B091")
+        error = color("error", "FF8886")
+        radius = size["card"] ?? 16
+        control = size["control"] ?? 11
+        spacing = preferences.compact ? 8 : size["spacing"] ?? 12
+        inset = preferences.compact ? 12 : size["inset"] ?? 18
+        opacity = preferences.opacity
+        animation = (size["animationMs"] ?? 180) / 1000
+        glass = preferences.theme == "eekr Glass"
+    }
+}
+
+extension Color {
+    init(eekrHex hex: String) {
+        let value = UInt32(hex, radix: 16) ?? 0xEED5A0
+        self.init(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
+    }
+}
+private struct EekrKey: EnvironmentKey { static let defaultValue = EekrPalette() }
+extension EnvironmentValues {
+    var eekr: EekrPalette {
+        get { self[EekrKey.self] }
+        set { self[EekrKey.self] = newValue }
+    }
+}
+
+enum EekrType {
+    private static let fonts: Void = {
+        for name in ["Unbounded", "Inter", "JetBrainsMono"] {
+            if let url = Bundle.main.url(forResource: name, withExtension: "ttf") {
+                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            }
+        }
+    }()
+    static func brand(_ size: CGFloat, _ relative: Font.TextStyle = .headline) -> Font {
+        _ = fonts
+        return .custom("Unbounded-Regular", size: size, relativeTo: relative)
+    }
+    static func body(_ size: CGFloat = 15, _ relative: Font.TextStyle = .body) -> Font {
+        _ = fonts
+        return .custom("Inter-Regular", size: size, relativeTo: relative)
+    }
+    static func mono(_ size: CGFloat = 13) -> Font {
+        _ = fonts
+        return .custom("JetBrainsMono-Regular", size: size, relativeTo: .caption)
+    }
+}
+struct EekrCard<Content: View>: View {
+    @Environment(\.eekr) private var palette
+    var glass: Bool
+    let content: Content
+    init(glass: Bool = false, @ViewBuilder content: () -> Content) {
+        self.glass = glass
+        self.content = content()
+    }
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: palette.radius, style: .continuous)
+        VStack(alignment: .leading, spacing: 8) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(palette.spacing + 2)
+            .background {
+                if palette.glass { shape.fill(.ultraThinMaterial) }
+                shape.fill(LinearGradient(colors: [glass ? palette.raised : palette.surface, palette.surface],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .opacity(palette.opacity * (palette.glass ? 0.74 : 1))
+            }
+            .overlay { shape.strokeBorder(palette.border) }
+    }
+}
+
+struct EekrButtonStyle: ButtonStyle {
+    @Environment(\.eekr) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.isEnabled) private var enabled
+    var emphasized = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(EekrType.body(14))
+            .foregroundStyle(emphasized ? palette.background : palette.text)
+            .padding(.horizontal, 13)
+            .frame(minHeight: 43)
+            .background(emphasized ? palette.accent : palette.raised, in: .rect(cornerRadius: palette.control))
+            .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.72 : 1)
+            .scaleEffect(configuration.isPressed && !reduced ? 0.98 : 1)
+            .animation(reduced ? nil : .easeOut(duration: palette.animation), value: configuration.isPressed)
+    }
+}
+
+struct EekrCaption: View {
+    @Environment(\.eekr) private var palette
+    let value: String
+    var tone: Color?
+    init(_ value: String, tone: Color? = nil) { self.value = value; self.tone = tone }
+    var body: some View { Text(value).font(EekrType.body(12, .caption)).foregroundStyle(tone ?? palette.muted) }
+}
+struct EekrEmpty: View {
+    let title: String
+    var detail: String = ""
+    var body: some View {
+        EekrCard {
+            Text(title).font(EekrType.brand(14))
+            if !detail.isEmpty { EekrCaption(detail) }
+        }
+    }
+}
+struct EekrProgress: View {
+    @Environment(\.eekr) private var palette
+    let value: Double
+    var body: some View {
+        ProgressView(value: min(1, max(0, value))).tint(palette.accent)
+    }
+}
+struct EekrField: View {
+    @Environment(\.eekr) private var palette
+    let label: String
+    @Binding var value: String
+    var secure = false
+    var multiline = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            EekrCaption(label)
+            Group {
+                if secure { SecureField(label, text: $value).textContentType(.password).autocorrectionDisabled() }
+                else { TextField(label, text: $value, axis: multiline ? .vertical : .horizontal) }
+            }
+            .font(EekrType.body())
+            .padding(11)
+            .background(palette.background, in: .rect(cornerRadius: palette.control))
+            .overlay { RoundedRectangle(cornerRadius: palette.control).strokeBorder(palette.border) }
+            .accessibilityLabel(label)
+        }
+    }
+}
+
+func formattedAverage(_ value: Double) -> String {
+    value.formatted(.number.precision(.fractionLength(2)).locale(Locale(identifier: "ru_RU")))
+}

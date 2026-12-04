@@ -1,0 +1,207 @@
+package com.eekrob.eekrdnevnik
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.service.quicksettings.TileService
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import androidx.work.*
+import kotlinx.coroutines.flow.first
+import java.time.Instant
+import java.time.LocalDate
+import java.util.concurrent.TimeUnit
+
+fun screenIntent(context: Context, route: String): Intent =
+    Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+        .setData(Uri.parse("eekrdnevnik://open/$route"))
+
+private fun screenPending(context: Context, route: String, id: Int): PendingIntent = PendingIntent.getActivity(
+    context, id, screenIntent(context, route), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+)
+
+object Shortcuts {
+    fun install(context: Context) {
+        ShortcutManagerCompat.setDynamicShortcuts(context, listOf("schedule" to "Расписание", "grades" to "Оценки").map { (route, name) ->
+            ShortcutInfoCompat.Builder(context, route).setShortLabel(name).setIntent(screenIntent(context, route))
+                .setIcon(IconCompat.createWithResource(context, R.drawable.ic_mark)).build()
+        })
+    }
+}
+
+class ScheduleTile : TileService() {
+    override fun onClick() {
+        super.onClick()
+        unlockAndRun {
+            if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(screenPending(this, "schedule", 920))
+            else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(screenIntent(this, "schedule").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+}
+
+object Notifications {
+    private const val REMINDERS = "study"
+    private const val LIVE = "live"
+    private const val QUIET = "study-quiet"
+    private const val LIVE_ID = 301
+    private const val REMINDER_TAG = "study-reminders"
+    private const val PERIODIC = "study-periodic-sync"
+    private const val REFRESH = "study-user-sync"
+
+    fun prepare(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannels(listOf(
+            NotificationChannel(REMINDERS, "Учебные события", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(LIVE, "eekr Live", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(QUIET, "Тихие напоминания", NotificationManager.IMPORTANCE_LOW)
+        ))
+    }
+
+    fun canPost(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    fun notice(context: Context, id: Int, title: String, text: String, route: String, quiet: Boolean = false) {
+        if (!canPost(context)) return
+        val notification = NotificationCompat.Builder(context, if (quiet) QUIET else REMINDERS)
+            .setSmallIcon(R.drawable.ic_mono).setContentTitle(title).setContentText(text)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true)
+            .setContentIntent(screenPending(context, route, id)).build()
+        try { NotificationManagerCompat.from(context).notify(id, notification) } catch (_: SecurityException) {}
+    }
+
+    fun startLive(context: Context, state: AppState) {
+        val current = dayState(state.data.lessons, Instant.now(), state.prefs.zoneId())
+        if (current.target == null) {
+            android.widget.Toast.makeText(context, "Нет ближайшего занятия с известным временем", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!canPost(context)) {
+            android.widget.Toast.makeText(context, "Разреши уведомления и нажми кнопку ещё раз", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).edit().putBoolean("active", true).apply()
+        updateLive(context, state)
+    }
+
+    fun stopLive(context: Context) {
+        context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).edit().remove("active").apply()
+        NotificationManagerCompat.from(context).cancel(LIVE_ID)
+        WorkManager.getInstance(context).cancelUniqueWork("study-live-boundary")
+    }
+
+    fun updateLive(context: Context, state: AppState) {
+        if (!context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).getBoolean("active", false) || !canPost(context)) return
+        val now = Instant.now()
+        val zone = state.prefs.zoneId()
+        val day = dayState(state.data.lessons, now, zone)
+        val current = day.current ?: day.next
+        val target = day.target
+        if (current == null || target == null) { stopLive(context); return }
+        val notice = NotificationCompat.Builder(context, LIVE).setSmallIcon(R.drawable.ic_mono)
+            .setContentTitle("№${current.number} · ${current.name}").setContentText("${day.state} · ${current.room}")
+            .setWhen(target.toEpochMilli()).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
+            .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setProgress(100, (day.progress * 100).toInt(), false).setContentIntent(screenPending(context, "home", LIVE_ID)).build()
+        try { NotificationManagerCompat.from(context).notify(LIVE_ID, notice) } catch (_: SecurityException) {}
+        val next = OneTimeWorkRequestBuilder<LocalEventWorker>().setInitialDelay(
+            (target.toEpochMilli() - now.toEpochMilli()).coerceAtLeast(500), TimeUnit.MILLISECONDS
+        ).setInputData(workDataOf("mode" to "live")).build()
+        WorkManager.getInstance(context).enqueueUniqueWork("study-live-boundary", ExistingWorkPolicy.APPEND_OR_REPLACE, next)
+    }
+
+    fun clear(context: Context) {
+        WorkManager.getInstance(context).cancelAllWorkByTag(REMINDER_TAG)
+        NotificationManagerCompat.from(context).cancelAll()
+    }
+
+    fun plan(context: Context, state: AppState) {
+        val manager = WorkManager.getInstance(context)
+        manager.cancelAllWorkByTag(REMINDER_TAG)
+        if (!state.prefs.notifications || !state.linked || state.demo) return
+        val now = Instant.now()
+        val zone = state.prefs.zoneId()
+        val today = LocalDate.now(zone)
+        val source = state.account?.cacheKey ?: "manual"
+        fun enqueue(id: String, at: Instant?, kind: String) {
+            if (at == null || !at.isAfter(now)) return
+            val request = OneTimeWorkRequestBuilder<LocalEventWorker>().addTag(REMINDER_TAG)
+                .setInitialDelay(at.toEpochMilli() - now.toEpochMilli(), TimeUnit.MILLISECONDS)
+                .setInputData(workDataOf("owner" to source, "id" to id, "kind" to kind, "at" to at.toEpochMilli())).build()
+            manager.enqueueUniqueWork("study-reminder-$source-$kind-$id", ExistingWorkPolicy.REPLACE, request)
+        }
+        val lead = state.prefs.leadMinutes * 60L
+        state.data.lessons.filter { !it.cancelled && it.date in today.toString()..today.plusDays(3).toString() }.forEach { lesson ->
+            enqueue(lesson.id, lesson.startAt(zone)?.minusSeconds(lead), "start")
+            enqueue(lesson.id, lesson.endAt(zone)?.minusSeconds(lead), "end")
+        }
+        state.data.tasks.filter { it.id !in state.data.done }.forEach { task ->
+            val deadline = runCatching { LocalDate.parse(task.date).atTime(18, 0).atZone(zone).toInstant() }.getOrNull()
+            enqueue(task.id, deadline, "homework")
+        }
+    }
+
+    fun schedulePeriodic(context: Context) {
+        val work = PeriodicWorkRequestBuilder<SyncWorker>(30, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, work)
+    }
+
+    fun refresh(context: Context) {
+        val work = OneTimeWorkRequestBuilder<SyncWorker>().setInputData(workDataOf("force" to true))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+        WorkManager.getInstance(context).enqueueUniqueWork(REFRESH, ExistingWorkPolicy.KEEP, work)
+    }
+}
+
+class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result {
+        val store = applicationContext.dnevnik
+        store.state.first { it.ready }
+        store.refresh(force = inputData.getBoolean("force", false))
+        DnevnikWidget().updateAllSafely(applicationContext)
+        return Result.success()
+    }
+}
+
+class LocalEventWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result {
+        val state = applicationContext.dnevnik.state.first { it.ready }
+        if (inputData.getString("mode") == "live") {
+            DnevnikWidget().updateAllSafely(applicationContext)
+            Notifications.updateLive(applicationContext, state)
+            return Result.success()
+        }
+        if (!state.prefs.notifications || (state.account?.cacheKey ?: if (state.manual) "manual" else "") != inputData.getString("owner"))
+            return Result.success()
+        val at = inputData.getLong("at", 0)
+        if (System.currentTimeMillis() - at > 35 * 60_000) return Result.success()
+        val id = inputData.getString("id")
+        val kind = inputData.getString("kind")
+        if (kind == "homework") {
+            state.data.tasks.firstOrNull { it.id == id && it.id !in state.data.done }?.let {
+                Notifications.notice(applicationContext, "due-$id".hashCode(), "Срок задания", it.subject, "homework", state.prefs.quiet)
+            }
+        } else {
+            val lesson = state.data.lessons.firstOrNull { it.id == id && !it.cancelled } ?: return Result.success()
+            val zone = state.prefs.zoneId()
+            val desired = if (kind == "start") lesson.startAt(zone) else lesson.endAt(zone)
+            if (desired != null && desired.minusSeconds(state.prefs.leadMinutes * 60L).toEpochMilli() == at && desired.isAfter(Instant.now()))
+                Notifications.notice(applicationContext, "$kind-$id".hashCode(),
+                    if (kind == "start") "Скоро начало занятия" else "Скоро конец занятия", lesson.name, "schedule", state.prefs.quiet)
+        }
+        return Result.success()
+    }
+}

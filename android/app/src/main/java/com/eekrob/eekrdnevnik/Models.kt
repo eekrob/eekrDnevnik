@@ -1,0 +1,167 @@
+package com.eekrob.eekrdnevnik
+
+import kotlinx.serialization.Serializable
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+import kotlin.math.ceil
+
+@Serializable data class Institution(val id: String, val name: String)
+@Serializable data class Group(val id: String, val name: String, val schoolId: String)
+@Serializable data class Account(
+    val id: String, val person: String, val name: String, val groups: List<Group>,
+    val schools: List<Institution>, val schoolId: String, val groupId: String
+) { val cacheKey get() = "$id-$groupId-$schoolId" }
+
+@Serializable data class Lesson(
+    val id: String, val date: String, val number: Int, val name: String, val start: String = "",
+    val end: String = "", val room: String = "", val teacher: String = "", val cancelled: Boolean = false,
+    val teacherIds: String? = null
+) {
+    fun startAt(zone: ZoneId) = timeAt(start, zone)
+    fun endAt(zone: ZoneId) = timeAt(end, zone)
+    private fun timeAt(time: String, zone: ZoneId): Instant? =
+        runCatching { LocalDate.parse(date).atTime(LocalTime.parse(time)).atZone(zone).toInstant() }.getOrNull()
+    val details get() = listOf(listOf(start, end).filter(String::isNotBlank).joinToString("–"), room, teacher)
+        .filter(String::isNotBlank).joinToString(" · ")
+}
+
+@Serializable data class Grade(
+    val id: String, val subject: String, val value: String, val date: String,
+    val weight: Double? = null, val included: Boolean = true
+)
+@Serializable data class Attachment(val name: String, val url: String)
+@Serializable data class Homework(
+    val id: String, val subject: String, val text: String, val date: String,
+    val attachments: List<Attachment> = emptyList(), val priority: Int = 0
+)
+@Serializable data class Change(val date: Long, val kinds: List<String>, val before: Lesson?, val after: Lesson?)
+@Serializable data class Week(val source: String, val rows: List<Lesson>, val fetched: Long)
+@Serializable data class Diagnostic(val method: String, val status: Int, val durationMs: Long)
+@Serializable data class Snapshot(
+    val weeks: Map<String, Week> = emptyMap(), val grades: List<Grade> = emptyList(),
+    val homework: List<Homework> = emptyList(), val changes: List<Change> = emptyList(),
+    val notes: Map<String, String> = emptyMap(), val done: Set<String> = emptySet(),
+    val localTasks: List<Homework> = emptyList(), val lastSync: Long = 0, val optionalSync: Long = 0
+) {
+    val lessons get() = weeks.values.flatMap(Week::rows).sortedWith(lessonOrder)
+    val tasks get() = (homework + localTasks).sortedBy(Homework::date)
+}
+@Serializable data class Preferences(
+    val theme: String = "System", val zone: String = "", val pairs: Boolean = true,
+    val notifications: Boolean = false, val leadMinutes: Int = 10, val quiet: Boolean = false,
+    val biometric: Boolean = false, val accent: String = "", val opacity: Float = 1f,
+    val compact: Boolean = false, val motion: Boolean = true, val haptics: Boolean = true,
+    val dashboard: List<String> = listOf("live", "schedule", "changes", "grades", "homework")
+) {
+    fun zoneId(): ZoneId = runCatching { ZoneId.of(zone) }.getOrDefault(ZoneId.systemDefault())
+}
+val lessonOrder = compareBy<Lesson>({ it.date }, { it.start.ifBlank { "99:99" } }, { it.number }, { it.id })
+fun monday(date: LocalDate): LocalDate = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+
+data class DayState(
+    val current: Lesson?, val next: Lesson?, val nextDay: Lesson?, val active: List<Lesson>,
+    val cancelled: Int, val target: Instant?, val progress: Float, val dayProgress: Float,
+    val state: String, val remaining: Int, val breakMinutes: Long?
+)
+
+fun dayState(rows: List<Lesson>, now: Instant, zone: ZoneId): DayState {
+    val date = now.atZone(zone).toLocalDate().toString()
+    val today = rows.filter { it.date == date }
+    val active = today.filterNot(Lesson::cancelled).sortedWith(lessonOrder)
+    val current = active.firstOrNull { lesson ->
+        val start = lesson.startAt(zone)
+        val end = lesson.endAt(zone)
+        start != null && end != null && now >= start && now < end
+    }
+    val next = active.firstOrNull { it.startAt(zone)?.isAfter(now) == true }
+    val nextDay = rows.filter { it.date > date && !it.cancelled }.minWithOrNull(lessonOrder)
+    val end = active.mapNotNull { it.endAt(zone) }.maxOrNull()
+    val start = active.mapNotNull { it.startAt(zone) }.minOrNull()
+    val previous = active.mapNotNull { it.endAt(zone) }.filter { it <= now }.maxOrNull()
+    val breakMinutes = if (previous != null && next != null)
+        next.startAt(zone)?.let { (it.epochSecond - previous.epochSecond) / 60 } else null
+    val state = when {
+        current != null -> "Идёт занятие"
+        next != null && previous != null -> "Перемена"
+        next != null -> "До начала занятий"
+        today.isEmpty() -> "На сегодня занятий нет"
+        active.isEmpty() -> "Все занятия отменены"
+        active.any { it.start.isBlank() || it.end.isBlank() } -> "Уточни время занятий"
+        else -> "Учебный день закончился"
+    }
+    return DayState(current, next, nextDay, active, today.size - active.size,
+        current?.endAt(zone) ?: next?.startAt(zone),
+        fraction(current?.startAt(zone), current?.endAt(zone), now), fraction(start, end, now),
+        state, active.count { it.endAt(zone)?.isAfter(now) ?: true }, breakMinutes)
+}
+
+private fun fraction(start: Instant?, end: Instant?, now: Instant): Float {
+    if (start == null || end == null || end <= start) return 0f
+    return ((now.epochSecond - start.epochSecond).toFloat() / (end.epochSecond - start.epochSecond)).coerceIn(0f, 1f)
+}
+
+fun differences(before: List<Lesson>, after: List<Lesson>, at: Long): List<Change> {
+    val old = before.associateBy(Lesson::id)
+    val current = after.associateBy(Lesson::id)
+    return after.mapNotNull { lesson ->
+        val previous = old[lesson.id] ?: return@mapNotNull Change(at, listOf("Добавлено"), null, lesson)
+        val kinds = buildList {
+            if (lesson.cancelled != previous.cancelled) add(if (lesson.cancelled) "Отмена" else "Восстановление")
+            if (lesson.date != previous.date || lesson.number != previous.number) add("Перенос")
+            if (lesson.start != previous.start || lesson.end != previous.end) add("Время")
+            if (lesson.name != previous.name) add("Замена предмета")
+            if (lesson.room != previous.room) add("Кабинет")
+            if (lesson.teacher != previous.teacher || lesson.teacherIds != previous.teacherIds) add("Преподаватель")
+        }
+        if (kinds.isEmpty()) null else Change(at, kinds, previous, lesson)
+    } + before.filter { it.id !in current }.map { Change(at, listOf("Убрано из расписания"), it, null) }
+}
+
+fun average(grades: List<Grade>): Double? {
+    val numeric = grades.filter(Grade::included).mapNotNull { grade ->
+        grade.value.toIntOrNull()?.takeIf { it in 1..5 }?.let { it to (grade.weight?.takeIf { w -> w > 0 && w.isFinite() } ?: 1.0) }
+    }
+    if (numeric.isEmpty()) return null
+    return numeric.sumOf { (mark, weight) -> mark * weight } / numeric.sumOf { it.second }
+}
+
+fun pageCount(size: Int, capacity: Int): Int = maxOf(1, (size + capacity - 1) / capacity)
+fun <T> pageOf(rows: List<T>, page: Int, capacity: Int): List<T> =
+    rows.drop(page.coerceIn(0, pageCount(rows.size, capacity) - 1) * capacity).take(capacity)
+
+fun countdown(seconds: Long): String {
+    val value = seconds.coerceAtLeast(0)
+    return if (value < 3600) "%02d:%02d".format(java.util.Locale.ROOT, value / 60, value % 60)
+    else "%d:%02d:%02d".format(java.util.Locale.ROOT, value / 3600, value / 60 % 60, value % 60)
+}
+fun minutesUntil(now: Instant, target: Instant?): Long? =
+    target?.let { ceil((it.epochSecond - now.epochSecond).coerceAtLeast(0) / 60.0).toLong() }
+
+object OAuth {
+    private fun params(raw: String?): Map<String, List<String>> = raw.orEmpty().split("&")
+        .mapNotNull {
+            val (k, v) = (it.split("=", limit = 2) + "").take(2)
+            if (k.isBlank()) null else k to URLDecoder.decode(v.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+        }.groupBy({ it.first }, { it.second })
+
+    fun token(input: String, expectedState: String? = null, redirectHost: String = "oauth"): String? = runCatching {
+        val source = input.trim()
+        val candidate = if (source.contains("://")) {
+            val url = URI(source)
+            if (expectedState != null && (url.scheme != "eekrdnevnik" || url.host != redirectHost || url.path != "/callback")) return null
+            val query = params(url.rawQuery)
+            val fragment = params(url.rawFragment)
+            fun entries(key: String) = query[key].orEmpty() + fragment[key].orEmpty()
+            if (entries("error").isNotEmpty() || (expectedState != null && entries("state").singleOrNull() != expectedState)) return null
+            entries("access_token").singleOrNull()
+        } else if (expectedState == null) source else null
+        candidate?.takeIf { it.length in 8..4096 && it.none { c -> c.isWhitespace() || c in ":/&?#" || c.isISOControl() } }
+    }.getOrNull()
+}
