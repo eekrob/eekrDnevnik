@@ -38,13 +38,13 @@ struct ReleaseScreen: View {
                         if let notes = release.body, !notes.isEmpty { Text(notes).textSelection(.enabled) }
                         ForEach(release.assets) { item in
                             if item.browserDownloadUrl.scheme == "https", item.browserDownloadUrl.host == "github.com" {
-                                Link(item.name, destination: item.browserDownloadUrl)
+                                Link(destination: item.browserDownloadUrl) { Label(item.name, systemImage: "arrow.down.circle") }.buttonStyle(EekrButtonStyle())
                             }
                         }
                         EekrCaption("Для обновления iPhone используй тот же способ установки и подписи, что для текущей версии.")
                     }
                     if !message.isEmpty { EekrCaption(message) }
-                    Link("Открыть релизы GitHub", destination: web)
+                    Link(destination: web) { Label("Открыть релизы GitHub", systemImage: "arrow.up.right.square") }.buttonStyle(EekrButtonStyle())
                     Button(checking ? "Проверяем" : "Проверить снова") { Task { await load() } }
                         .buttonStyle(EekrButtonStyle()).disabled(checking)
                 }
