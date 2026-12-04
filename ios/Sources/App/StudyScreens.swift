@@ -1,6 +1,7 @@
 import ActivityKit
 import Charts
 import SwiftUI
+import UIKit
 
 struct GradesScreen: View {
     @ObservedObject var store: DnevnikStore
@@ -163,6 +164,8 @@ struct SettingsScreen: View {
     @State private var settingsInput = ""
     @State private var profiles = false
     @State private var updates = false
+    @State private var whatsNew = false
+    @State private var customAccent = ""
 
     var body: some View {
         ScreenPages {
@@ -173,7 +176,7 @@ struct SettingsScreen: View {
             system
             links
         }
-        .onAppear { zone = store.prefs.zone }
+        .onAppear { zone = store.prefs.zone; customAccent = store.prefs.accent }
         .onChange(of: store.prefs.zone) { _, value in zone = value }
         .confirmationDialog("Удалить аккаунт с устройства?", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Удалить аккаунт", role: .destructive) { store.signOut() }
@@ -193,6 +196,7 @@ struct SettingsScreen: View {
         }
         .sheet(isPresented: $profiles) { WidgetProfilesScreen() }
         .sheet(isPresented: $updates) { ReleaseScreen() }
+        .sheet(isPresented: $whatsNew) { WhatsNewScreen() }
     }
     private var accounts: some View {
         EekrCard {
@@ -237,6 +241,27 @@ struct SettingsScreen: View {
                         else { Text(options[i].0) }
                     }
                 }
+            }
+            ColorPicker("Свой цвет", selection: Binding(get: { palette.accent }, set: { color in
+                let ui = UIColor(color)
+                var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+                if ui.getRed(&red, green: &green, blue: &blue, alpha: &alpha) {
+                    let hex = String(format: "%02X%02X%02X", Int((red * 255).rounded()), Int((green * 255).rounded()), Int((blue * 255).rounded()))
+                    store.configure { $0.accent = hex }
+                    customAccent = hex
+                }
+            }), supportsOpacity: false)
+            EekrField(label: "HEX · RRGGBB", value: $customAccent).textInputAutocapitalization(.characters).autocorrectionDisabled()
+            Button("Применить цвет") {
+                let hex = customAccent.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                if hex.count == 6, UInt32(hex, radix: 16) != nil { store.configure { $0.accent = hex } }
+            }.buttonStyle(EekrButtonStyle()).disabled(customAccent.count != 6 || UInt32(customAccent, radix: 16) == nil)
+            EekrCard {
+                EekrCaption("Предпросмотр палитры")
+                Text("Твой учебный день").font(EekrType.brand(16))
+                Text("Акцентный цвет").foregroundStyle(palette.accent)
+                Text("Основное действие").font(EekrType.body(14)).foregroundStyle(palette.onAccent)
+                    .padding(12).background(palette.accent, in: .rect(cornerRadius: palette.control))
             }
             HStack { EekrCaption("Непрозрачность панелей"); Spacer(); EekrCaption("\(Int(store.prefs.opacity * 100))%") }
             Slider(value: binding(\.opacity), in: 0.45...1, step: 0.05)
@@ -307,6 +332,7 @@ struct SettingsScreen: View {
             }
             ShareLink(item: store.exportSettings()) { Label("Экспорт настроек", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle())
             Button { importing = true } label: { Label("Импорт настроек", systemImage: "square.and.arrow.down") }.buttonStyle(EekrButtonStyle())
+            Button("Что нового") { whatsNew = true }.buttonStyle(EekrButtonStyle())
             Button("Обновления") { updates = true }.buttonStyle(EekrButtonStyle())
             EekrCaption("eekrDnevnik \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0") · Неофициальный клиент")
         }
@@ -321,6 +347,10 @@ struct SettingsScreen: View {
                     Toggle(labels[key] ?? key, isOn: Binding(get: { store.prefs.dashboard.contains(key) }, set: { enabled in
                         store.configure { if enabled { $0.dashboard.append(key) } else { $0.dashboard.removeAll { $0 == key } } }
                     }))
+                    if let index = items.firstIndex(of: key), index < items.count - 1 {
+                        Button { store.configure { $0.dashboard.swapAt(index, index + 1) } } label: { Image(systemName: "chevron.down") }
+                            .buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Опустить блок")
+                    }
                     if let index = items.firstIndex(of: key), index > 0 {
                         Button { store.configure { $0.dashboard.swapAt(index, index - 1) } } label: {
                             Image(systemName: "chevron.up")

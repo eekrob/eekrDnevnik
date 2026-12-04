@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreText
+import UIKit
 
 struct EekrPalette {
     let background: Color
@@ -7,6 +8,8 @@ struct EekrPalette {
     let raised: Color
     let border: Color
     let accent: Color
+    let onAccent: Color
+    let motion: Bool
     let text: Color
     let muted: Color
     let success: Color
@@ -36,6 +39,15 @@ struct EekrPalette {
         raised = color("raised", "322F29")
         border = color("border", "453F34")
         accent = preferences.accent.isEmpty ? color("accent", "EED5A0") : Color(eekrHex: preferences.accent)
+        let hex = preferences.accent.isEmpty ? (source["accent"] ?? "EED5A0") : preferences.accent
+        let rgb = UInt32(hex, radix: 16) ?? 0xEED5A0
+        func channel(_ shift: UInt32) -> Double {
+            let v = Double((rgb >> shift) & 255) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let luminance = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        onAccent = luminance > 0.179 ? .black : .white
+        motion = preferences.motion
         text = color("text", "F1E2BF")
         muted = color("muted", "BCB29C")
         success = color("success", "B4CE96")
@@ -118,7 +130,7 @@ struct EekrButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(EekrType.body(14))
-            .foregroundStyle(destructive ? palette.error : emphasized ? palette.background : palette.text)
+            .foregroundStyle(destructive ? palette.error : emphasized ? palette.onAccent : palette.text)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 13)
             .padding(.vertical, 8)
@@ -130,8 +142,8 @@ struct EekrButtonStyle: ButtonStyle {
             }
             .contentShape(.rect)
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.72 : 1)
-            .scaleEffect(configuration.isPressed && !reduced ? 0.98 : 1)
-            .animation(reduced ? nil : .easeOut(duration: palette.animation), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduced && palette.motion ? 0.98 : 1)
+            .animation(reduced || !palette.motion ? nil : .easeOut(duration: palette.animation), value: configuration.isPressed)
     }
 }
 
@@ -191,10 +203,22 @@ struct EekrIconButtonStyle: ButtonStyle {
             .font(.system(size: 17, weight: .medium))
             .foregroundStyle(palette.accent)
             .frame(width: 44, height: 44)
-            .background(palette.raised, in: .rect(cornerRadius: palette.control))
-            .overlay { RoundedRectangle(cornerRadius: palette.control).strokeBorder(palette.border) }
+            .modifier(EekrGlassControl())
             .contentShape(.rect)
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+private struct EekrGlassControl: ViewModifier {
+    @Environment(\.eekr) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduced
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), palette.glass && !reduced {
+            content.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            content.background(palette.raised, in: .rect(cornerRadius: palette.control))
+                .overlay { RoundedRectangle(cornerRadius: palette.control).strokeBorder(palette.border) }
+        }
     }
 }
 

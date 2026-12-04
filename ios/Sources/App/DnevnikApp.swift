@@ -60,6 +60,7 @@ struct RootScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var unlocked = false
     @State private var asking = false
+    @State private var searching = false
 
     private var scheme: ColorScheme? {
         switch store.prefs.theme {
@@ -92,6 +93,8 @@ struct RootScreen: View {
                         HStack {
                             Text("eekrDnevnik").font(EekrType.brand(17))
                             Spacer(minLength: 6)
+                            Button { searching = true } label: { Image(systemName: "magnifyingglass") }
+                                .buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Поиск")
                             if store.demo || store.manual {
                                 EekrCaption(store.demo ? "Демонстрация" : "Ручной режим", tone: palette.accent)
                             } else {
@@ -132,6 +135,7 @@ struct RootScreen: View {
         .environment(\.eekr, palette)
         .tint(palette.accent)
         .preferredColorScheme(scheme)
+        .sheet(isPresented: $searching) { GlobalSearchScreen(store: store) }
         .onChange(of: phase) { _, value in if value == .background { unlocked = false } }
     }
 
