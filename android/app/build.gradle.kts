@@ -1,5 +1,5 @@
 plugins {
-    id("com.android.application") version "8.9.3"
+    id("com.android.application") version "8.10.1"
     id("org.jetbrains.kotlin.android") version "2.1.21"
     id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
     id("org.jetbrains.kotlin.plugin.serialization") version "2.1.21"
@@ -10,14 +10,14 @@ val releaseKey = providers.environmentVariable("EEKR_ANDROID_KEYSTORE").orNull
 
 android {
     namespace = "com.eekrob.eekrdnevnik"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = namespace
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = providers.environmentVariable("EEKR_VERSION_CODE").orNull?.toInt() ?: 1
-        versionName = providers.environmentVariable("EEKR_VERSION").orNull ?: "0.1.0"
+        versionName = providers.environmentVariable("EEKR_VERSION").orNull ?: "0.1.2"
     }
     signingConfigs {
         if (!releaseKey.isNullOrBlank()) {

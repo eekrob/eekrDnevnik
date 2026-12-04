@@ -1,6 +1,6 @@
 # Сборка
 
-Android требует JDK 17 и Android SDK 35. В каталоге android выполни ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease bundleRelease. iOS требует Mac с Xcode и XcodeGen. Выполни cd ios, xcodegen generate и открой проект eekrDnevnik.xcodeproj. Команда swift test проверяет API и расписание на синтетических ответах.
+Android требует JDK 17 и Android SDK 36. В каталоге android выполни ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease bundleRelease. iOS требует Mac с Xcode и XcodeGen. Выполни cd ios, xcodegen generate и открой проект eekrDnevnik.xcodeproj. Команда swift test проверяет API и расписание на синтетических ответах.
 
 ## GitHub Secrets
 

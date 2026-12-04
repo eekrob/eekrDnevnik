@@ -9,7 +9,7 @@ on:
       version:
         type: string
         required: false
-        default: '0.1.0'
+        default: '0.1.2'
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     env:
-      EEKR_VERSION: ${{ inputs.version || '0.1.0' }}
+      EEKR_VERSION: ${{ inputs.version || '0.1.2' }}
       EEKR_VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
