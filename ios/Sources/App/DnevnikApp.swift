@@ -111,19 +111,15 @@ struct RootScreen: View {
                                 .padding(.horizontal, palette.inset).padding(.vertical, 4)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        Group {
-                            switch store.route {
-                            case "schedule": ScheduleScreen(store: store)
-                            case "grades": GradesScreen(store: store)
-                            case "homework": HomeworkScreen(store: store)
-                            case "settings": SettingsScreen(store: store, unlocked: $unlocked)
-                            case "changes": ChangesScreen(changes: store.data.changes)
-                            default: Dashboard(store: store)
-                            }
+                        if #available(iOS 26.0, *) {
+                            liquidGlassTabs
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            legacyPage
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            Divider().overlay(palette.border)
+                            tabs
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        Divider().overlay(palette.border)
-                        tabs
                     }
                     .background(palette.background)
                 }
@@ -137,6 +133,67 @@ struct RootScreen: View {
         .tint(palette.accent)
         .preferredColorScheme(scheme)
         .onChange(of: phase) { _, value in if value == .background { unlocked = false } }
+    }
+
+    @ViewBuilder
+    private var legacyPage: some View {
+        switch store.route {
+        case "schedule": ScheduleScreen(store: store)
+        case "grades": GradesScreen(store: store)
+        case "homework": HomeworkScreen(store: store)
+        case "settings": SettingsScreen(store: store, unlocked: $unlocked)
+        case "changes": ChangesScreen(changes: store.data.changes)
+        default: Dashboard(store: store)
+        }
+    }
+
+    private var nativeSelection: Binding<String> {
+        Binding(
+            get: { AppTab(rawValue: store.route)?.rawValue ?? AppTab.home.rawValue },
+            set: { value in
+                guard AppTab(rawValue: value) != nil, store.route != value else { return }
+                if store.prefs.haptics { UISelectionFeedbackGenerator().selectionChanged() }
+                store.route = value
+            }
+        )
+    }
+
+    @available(iOS 26.0, *)
+    private var liquidGlassTabs: some View {
+        TabView(selection: nativeSelection) {
+            Tab(AppTab.home.label, systemImage: AppTab.home.icon, value: AppTab.home.rawValue) {
+                if store.route == "changes" {
+                    VStack(spacing: 0) {
+                        Button {
+                            store.route = AppTab.home.rawValue
+                        } label: {
+                            Label("Главная", systemImage: "chevron.left")
+                                .frame(minHeight: 44)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, palette.inset)
+                        ChangesScreen(changes: store.data.changes)
+                    }
+                } else {
+                    Dashboard(store: store)
+                }
+            }
+            Tab(AppTab.schedule.label, systemImage: AppTab.schedule.icon, value: AppTab.schedule.rawValue) {
+                ScheduleScreen(store: store)
+            }
+            Tab(AppTab.grades.label, systemImage: AppTab.grades.icon, value: AppTab.grades.rawValue) {
+                GradesScreen(store: store)
+            }
+            Tab(AppTab.homework.label, systemImage: AppTab.homework.icon, value: AppTab.homework.rawValue) {
+                HomeworkScreen(store: store)
+            }
+            Tab(AppTab.settings.label, systemImage: AppTab.settings.icon, value: AppTab.settings.rawValue) {
+                SettingsScreen(store: store, unlocked: $unlocked)
+            }
+        }
+        .tabViewStyle(.tabBarOnly)
+        .tabBarMinimizeBehavior(.never)
+        .tint(palette.accent)
     }
 
     private var tabs: some View {
