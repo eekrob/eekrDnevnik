@@ -101,6 +101,6 @@ with zipfile.ZipFile(sys.argv[1]) as file:
     app = "Payload/eekrDnevnik.app/"
     extension = app + "PlugIns/DnevnikWidgets.appex/"
     for prefix, executable in [(app, "eekrDnevnik"), (extension, "DnevnikWidgets")]:
-        for required in [executable, "Info.plist", "Unbounded.ttf", "Inter.ttf", "JetBrainsMono.ttf", "eekr.json"]:
+        for required in [executable, "Info.plist", "Unbounded.ttf", "Inter.ttf", "JetBrainsMono.ttf", "eekr.json", "Metadata.appintents/extract.actionsdata"]:
             assert prefix + required in archive, prefix + required
 PY
