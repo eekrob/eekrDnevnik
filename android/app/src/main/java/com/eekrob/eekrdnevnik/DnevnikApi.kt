@@ -323,11 +323,32 @@ internal fun normalizeHomework(row: JSONObject, pack: JSONObject): Homework {
         val bytes = java.security.MessageDigest.getInstance("SHA-256").digest("$date\u0000$subjectId\u0000$text".toByteArray())
         bytes.take(10).joinToString("") { "%02x".format(it) }
     }
-    val files = row.array("files").mapNotNull {
-        val url = it.text("downloadUrl", "pageUrl")
+    val catalog = pack.array("files").filter { it.id().isNotBlank() }.associateBy { it.id() }
+    val references = row.optJSONArray("files") ?: JSONArray()
+    val files = (0 until references.length()).mapNotNull { index ->
+        val reference = references.opt(index)
+        val file = when (reference) {
+            is JSONObject -> {
+                val original = catalog[reference.id()]
+                if (original == null) reference else JSONObject(original.toString()).apply {
+                    reference.keys().forEach { key -> put(key, reference.opt(key)) }
+                }
+            }
+            is String, is Number -> catalog[reference.toString()]
+            else -> null
+        } ?: return@mapNotNull null
+        val url = file.text("downloadUrl", "pageUrl")
         if (runCatching { URI(url).let { u -> u.scheme == "https" && u.host != null && u.userInfo == null } }.getOrDefault(false))
-            Attachment(it.text("name").ifBlank { "Вложение" }, url) else null
-    }
+            Attachment(file.text("name").ifBlank { "Вложение" }, url) else null
+    }.distinctBy(Attachment::url)
     return Homework(id, subject?.text("name") ?: lesson?.optJSONObject("subject")?.text("name") ?: "Домашнее задание",
         text, date, files, if (row.optBoolean("isImportant")) 1 else 0)
+}
+
+internal fun mergeHomework(primary: List<Homework>?, supplemental: List<Homework>?): List<Homework>? {
+    if (primary == null && supplemental == null) return null
+    val extra = supplemental.orEmpty().associateBy(Homework::id)
+    return (primary.orEmpty() + supplemental.orEmpty()).distinctBy(Homework::id).map { item ->
+        item.copy(attachments = (item.attachments + extra[item.id]?.attachments.orEmpty()).distinctBy(Attachment::url))
+    }
 }

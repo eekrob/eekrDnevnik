@@ -177,7 +177,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 async let homework = api.homework(selected, today, clock, token)
                 do { foundGrades = try await grades }
                 catch let failure as ApiFailure { errors.append(failure) }
-                do { foundHomework = try await homework ?? foundHomework }
+                do { foundHomework = mergeHomework(try await homework, foundHomework) }
                 catch let failure as ApiFailure {
                     if ![403, 404].contains(failure.status) || foundHomework == nil { errors.append(failure) }
                 }

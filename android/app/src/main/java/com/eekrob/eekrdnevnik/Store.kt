@@ -272,7 +272,7 @@ class DnevnikStore(private val context: Context) {
                         data = data.copy(grades = grades)
                         observed = true
                     } catch (e: ApiFailure) { errors += e }
-                    val found = try { homeworkJob.await() } catch (e: ApiFailure) {
+                    val found = try { mergeHomework(homeworkJob.await(), home) } catch (e: ApiFailure) {
                         if (e.status !in listOf(403, 404) || home == null) errors += e
                         home
                     } ?: home

@@ -214,7 +214,8 @@ actor DnevnikClient {
         let end = clock.shift(date, 6)
         let response = try await fetch("Домашние задания", "users/me/school/\(account.schoolId)/homeworks?startDate=\(date)&endDate=\(end)T23:59:59", token)
         var seen = Set<String>()
-        return try rows(response, "works").map { normalizeHomework($0, response as? Record ?? [:]) }.filter { seen.insert($0.id).inserted }
+        let pack = homeworkPack(response) ?? (response as? Record ?? [:])
+        return try rows(response, "works", "homeworks", "homework").map { normalizeHomework($0, pack) }.filter { seen.insert($0.id).inserted }
     }
 }
 
@@ -308,13 +309,48 @@ func normalizeHomework(_ raw: Record, _ pack: Record) -> Homework {
     let date = String(([raw.text("targetDate"), lesson?.text("date") ?? "", pack.text("date")].first { !$0.isEmpty } ?? "").prefix(10))
     let content = raw.text("text")
     let generated = "\(date)|\(subject)|\(content)".utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
-    let files = raw.array("files").compactMap { file -> Attachment? in
+    let catalog = Dictionary(pack.array("files").filter { !$0.identifier.isEmpty }.map { ($0.identifier, $0) }, uniquingKeysWith: { first, _ in first })
+    var seenFiles = Set<String>()
+    let files = (raw["files"] as? [Any] ?? []).compactMap { reference -> Attachment? in
+        let file: Record
+        if let record = reference as? Record {
+            file = (catalog[record.identifier] ?? [:]).merging(record) { _, new in new }
+        } else if let id = reference as? String {
+            guard let found = catalog[id] else { return nil }
+            file = found
+        } else if let id = reference as? NSNumber {
+            guard let found = catalog[id.stringValue] else { return nil }
+            file = found
+        } else { return nil }
         let name = file.text("name")
         let value = file.text("downloadUrl", "pageUrl")
-        guard let url = URLComponents(string: value), url.scheme == "https", url.host != nil, url.user == nil else { return nil }
+        guard let url = URLComponents(string: value), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil, seenFiles.insert(value).inserted else { return nil }
         return Attachment(name: name.isEmpty ? "Вложение" : name, url: value)
     }
     return Homework(id: raw.identifier.isEmpty ? String(generated, radix: 16) : raw.identifier,
                     subject: subject, text: content.isEmpty ? "Описание отсутствует" : content,
                     date: date, attachments: files, priority: raw["isImportant"] as? Bool == true ? 1 : 0)
+}
+
+private func homeworkPack(_ raw: Any, depth: Int = 0) -> Record? {
+    guard depth < 5, let record = raw as? Record else { return nil }
+    if ["works", "homeworks", "homework"].contains(where: { record[$0] is [Any] }) { return record }
+    for key in ["data", "result", "response"] {
+        if let child = record[key], let pack = homeworkPack(child, depth: depth + 1) {
+            return record.merging(pack) { _, inner in inner }
+        }
+    }
+    return nil
+}
+func mergeHomework(_ primary: [Homework]?, _ supplemental: [Homework]?) -> [Homework]? {
+    guard primary != nil || supplemental != nil else { return nil }
+    let extra = Dictionary((supplemental ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var seen = Set<String>()
+    return ((primary ?? []) + (supplemental ?? [])).compactMap { original in
+        guard seen.insert(original.id).inserted else { return nil }
+        var item = original
+        var urls = Set<String>()
+        item.attachments = (original.attachments + (extra[original.id]?.attachments ?? [])).filter { urls.insert($0.url).inserted }
+        return item
+    }
 }
