@@ -1,0 +1,156 @@
+import Foundation
+import SwiftUI
+import UniformTypeIdentifiers
+import QuickLook
+import CryptoKit
+
+enum StudyFiles {
+    static let limit: Int64 = 100 * 1024 * 1024
+    static func folder(_ owner: String) throws -> URL {
+        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let key = SHA256.hash(data: Data(owner.utf8)).map { String(format: "%02x", $0) }.joined()
+        return base.appendingPathComponent("StudyFiles", isDirectory: true).appendingPathComponent(key, isDirectory: true)
+    }
+    static func list(_ owner: String) -> [URL] {
+        guard let root = try? folder(owner), let dirs = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles) else { return [] }
+        return dirs.flatMap { dir in
+            (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles)) ?? []
+        }.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+    static func clear(_ owner: String) throws {
+        let url = try folder(owner)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+    static func save(_ source: URL, name: String, owner: String) throws -> URL {
+        let attributes = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard attributes.isRegularFile == true, let size = attributes.fileSize, Int64(size) <= limit else { throw StudyFileError.invalidFile }
+        let forbidden = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
+        let cleaned = name.components(separatedBy: forbidden).joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)
+        let filename = cleaned.isEmpty || cleaned == "." || cleaned == ".." ? "Вложение" : String(cleaned.prefix(150))
+        let dir = try folder(owner).appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        do {
+            let target = dir.appendingPathComponent(filename)
+            try FileManager.default.copyItem(at: source, to: target)
+            return target
+        } catch { try? FileManager.default.removeItem(at: dir); throw error }
+    }
+    static func remove(_ url: URL) throws { try FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    static func download(_ attachment: Attachment, owner: String) async throws -> URL {
+        guard let url = URL(string: attachment.url), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { throw StudyFileError.invalidLink }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 180
+        let session = URLSession(configuration: config, delegate: StudyFileRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (temporary, response) = try await session.download(from: url)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { throw StudyFileError.unavailable }
+        guard http.mimeType?.lowercased() != "text/html" else { throw StudyFileError.loginPage }
+        try Task.checkCancellation()
+        return try save(temporary, name: attachment.name, owner: owner)
+    }
+}
+private final class StudyFileRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        guard let url = request.url, url.scheme == "https", url.user == nil, url.password == nil else { completionHandler(nil); return }
+        completionHandler(request)
+    }
+}
+enum StudyFileError: LocalizedError {
+    case invalidFile, invalidLink, unavailable, loginPage
+    var errorDescription: String? {
+        switch self {
+        case .invalidFile: "Поддерживаются обычные файлы до 100 МБ"
+        case .invalidLink: "Некорректная ссылка"
+        case .unavailable: "Файл недоступен для скачивания"
+        case .loginPage: "Сервер вернул страницу вместо файла. Открой вложение в браузере."
+        }
+    }
+}
+
+struct StudyAttachmentRow: View {
+    let file: Attachment
+    let owner: String
+    @State private var working = false
+    @State private var message = ""
+    @State private var saved: URL?
+    @State private var preview: URL?
+    @State private var task: Task<Void, Never>?
+    @Environment(\.eekr) private var palette
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(file.name, systemImage: "paperclip").fixedSize(horizontal: false, vertical: true)
+            if working { ProgressView("Скачивание"); Button("Отменить") { task?.cancel() }.buttonStyle(EekrButtonStyle()) }
+            else if let saved {
+                Button("Открыть файл") { preview = saved }.buttonStyle(EekrButtonStyle())
+                ShareLink(item: saved) { Label("Поделиться", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle())
+            } else {
+                Button { 
+                    working = true; message = ""
+                    task = Task {
+                        defer { working = false }
+                        do { saved = try await StudyFiles.download(file, owner: owner) }
+                        catch is CancellationError {} catch { message = (error as? StudyFileError)?.localizedDescription ?? "Не удалось скачать файл" }
+                    }
+                } label: { Label("Скачать", systemImage: "arrow.down.circle") }.buttonStyle(EekrButtonStyle())
+            }
+            if let url = URL(string: file.url), url.scheme == "https" { Link("Открыть в браузере", destination: url).buttonStyle(EekrButtonStyle()) }
+            if !message.isEmpty { EekrCaption(message, tone: palette.error) }
+        }
+        .quickLookPreview($preview)
+        .onDisappear { task?.cancel() }
+    }
+}
+
+struct StudyFilesScreen: View {
+    let owner: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.eekr) private var palette
+    @State private var files: [URL] = []
+    @State private var query = ""
+    @State private var importing = false
+    @State private var preview: URL?
+    @State private var message = ""
+    var body: some View {
+        NavigationStack {
+            ScreenPages {
+                EekrField(label: "Поиск по названию", value: $query)
+                Button { importing = true } label: { Label("Добавить файл", systemImage: "plus") }.buttonStyle(EekrButtonStyle(emphasized: true))
+                if !message.isEmpty { EekrCaption(message, tone: palette.error) }
+                if files.isEmpty { EekrEmpty(title: "Файлов пока нет", detail: "Скачай вложение из задания или добавь свой документ.") }
+                ForEach(files.filter { query.isEmpty || $0.lastPathComponent.localizedCaseInsensitiveContains(query) }, id: \.self) { file in
+                    EekrCard {
+                        Label(file.lastPathComponent, systemImage: "doc")
+                        if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                            EekrCaption(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                        }
+                        Button("Открыть") { preview = file }.buttonStyle(EekrButtonStyle())
+                        ShareLink(item: file) { Label("Поделиться", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle())
+                        Button("Удалить", role: .destructive) {
+                            do { try StudyFiles.remove(file); reload() } catch { message = "Не удалось удалить файл" }
+                        }.buttonStyle(EekrButtonStyle(destructive: true))
+                    }
+                }
+            }
+            .navigationTitle("eekr Files")
+            .toolbar { Button("Готово") { dismiss() } }
+            .onAppear { reload() }
+            .quickLookPreview($preview)
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                do {
+                    for url in try result.get() {
+                        let access = url.startAccessingSecurityScopedResource()
+                        defer { if access { url.stopAccessingSecurityScopedResource() } }
+                        _ = try StudyFiles.save(url, name: url.lastPathComponent, owner: owner)
+                    }
+                    message = ""
+                } catch { message = (error as? StudyFileError)?.localizedDescription ?? "Не удалось импортировать файл" }
+                reload()
+            }
+        }
+    }
+    private func reload() { files = StudyFiles.list(owner) }
+}

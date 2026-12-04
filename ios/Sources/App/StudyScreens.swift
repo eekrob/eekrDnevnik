@@ -71,6 +71,8 @@ struct HomeworkScreen: View {
     @State private var grouping = "По сроку"
     @State private var query = ""
     @State private var showingEditor = false
+    @State private var showingFiles = false
+    private var fileOwner: String { store.account?.id ?? (store.manual ? "manual" : "demo") }
     var body: some View {
         let tasks = store.data.tasks
         let completed = store.data.done
@@ -88,6 +90,7 @@ struct HomeworkScreen: View {
                 EekrMenu("Группировка", value: grouping) { ForEach(["По сроку", "По предмету"], id: \.self) { option in Button(option) { grouping = option } } }
             }
             Button("Добавить своё задание") { showingEditor = true }.buttonStyle(EekrButtonStyle(emphasized: true))
+            Button { showingFiles = true } label: { Label("eekr Files · Учебные материалы", systemImage: "folder") }.buttonStyle(EekrButtonStyle())
             if groups.isEmpty { EekrEmpty(title: "Заданий нет") }
             ForEach(groups.keys.sorted(), id: \.self) { title in
                 EekrCaption(title, tone: palette.accent)
@@ -101,7 +104,7 @@ struct HomeworkScreen: View {
                         EekrCaption(task.date + (task.id.hasPrefix("local-") ? " · Личное" : ""))
                         ForEach(task.attachments.indices, id: \.self) { index in
                             let attachment = task.attachments[index]
-                            if let url = URL(string: attachment.url), url.scheme == "https" { Link(destination: url) { Label(attachment.name, systemImage: "paperclip") }.buttonStyle(EekrButtonStyle()) }
+                            StudyAttachmentRow(file: attachment, owner: fileOwner)
                         }
                         if task.id.hasPrefix("local-") {
                             Button("Удалить", role: .destructive) {
@@ -112,6 +115,7 @@ struct HomeworkScreen: View {
                 }
             }
         }
+        .sheet(isPresented: $showingFiles) { StudyFilesScreen(owner: fileOwner) }
         .sheet(isPresented: $showingEditor) {
             HomeworkEditor(store: store, date: store.prefs.clock.day(Date()))
         }

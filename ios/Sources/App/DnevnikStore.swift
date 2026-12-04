@@ -108,6 +108,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         do {
             try Keychain.delete(account.id)
             try database.delete(owner: account.id)
+            try StudyFiles.clear(account.id)
             let remaining = accounts.filter { $0.id != account.id }
             try database.put(remaining, key: "accounts", owner: "system")
             accounts = remaining
