@@ -15,7 +15,7 @@ import java.time.LocalDate
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.net.ssl.HttpsURLConnection
 
-class ApiFailure(val status: Int, val endpoint: String) : IOException(messageFor(status)) {
+class ApiFailure(val status: Int, val endpoint: String) : IOException(if (status == 422) "${messageFor(status)}: $endpoint" else messageFor(status)) {
     companion object {
         fun messageFor(status: Int): String = when (status) {
             0 -> "Нет связи с Дневник.ру"
@@ -76,25 +76,39 @@ class DnevnikApi(
         try { fetch(label, path, token) }
         catch (e: ApiFailure) { if (e.status in listOf(403, 404)) null else throw e }
 
+    private suspend fun optionalRows(label: String, path: String, token: String, vararg keys: String): List<JSONObject>? =
+        try { optional(label, path, token)?.rows(*keys) }
+        catch (e: ApiFailure) {
+            if (e.status != 422) throw e
+            log.add(Diagnostic("$label · формат", 422, 0))
+            null
+        }
+
     suspend fun account(token: String): Account = coroutineScope {
-        val profile = fetch("Профиль", "users/me", token) as? JSONObject ?: throw ApiFailure(422, "Профиль")
+        val profile = fetch("Профиль", "users/me", token).responseRecord("user", "profile") ?: throw ApiFailure(422, "Профиль")
         val id = profile.id().ifBlank { throw ApiFailure(422, "Профиль") }
         val person = profile.identifier("personId_str", "personId", "person")
-        val schoolJob = async { optional("Учебные заведения", "users/me/schools", token) }
-        val groupJob = async { optional("Учебные группы", "users/me/edu-groups", token) }
-        val direct = groupJob.await()?.rows("eduGroups", "groups").orEmpty()
+        val schoolJob = async { optionalRows("Учебные заведения", "users/me/schools", token, "schools", "organizations") }
+        val groupJob = async { optionalRows("Учебные группы", "users/me/edu-groups", token, "eduGroups", "groups") }
+        val direct = groupJob.await().orEmpty()
         val groups = if (direct.any { it.id().isNotBlank() }) direct.map(::group) else
-            optional("Членство в учебных группах", "users/me/school-memberships", token)
-                ?.rows("schools").orEmpty().flatMap { membership ->
+            optionalRows("Членство в учебных группах", "users/me/school-memberships", token, "schools", "schoolMemberships", "memberships").orEmpty().flatMap { membership ->
                     membership.array("eduGroupMemberships").mapNotNull {
                         it.optJSONObject("eduGroup")?.let { item ->
-                            group(item).let { g -> g.copy(schoolId = g.schoolId.ifBlank { membership.identifier("school") }) }
+                            group(item).let { g -> g.copy(schoolId = g.schoolId.ifBlank { membership.identifier("schoolId_str", "schoolId", "school") }) }
                         }
                     }
                 }
-        val schools = schoolJob.await()?.rows("schools").orEmpty()
+        val schools = schoolJob.await().orEmpty()
             .mapNotNull { school -> school.id().takeIf(String::isNotBlank)?.let { Institution(it, school.text("fullName", "name")) } }
-        val available = groups.filter { it.id.isNotBlank() }.distinctBy(Group::id)
+        val available = groups.filter { it.id.isNotBlank() }.distinctBy(Group::id).toMutableList()
+        val initial = available.firstOrNull()
+        if (initial != null && initial.schoolId.isBlank() && schools.isEmpty()) {
+            val details = try { optional("Учебное заведение группы", "edu-groups/${initial.id}", token)?.responseRecord("eduGroup", "group") }
+                catch (e: ApiFailure) { if (e.status == 422) null else throw e }
+            val schoolId = details?.let(::group)?.schoolId.orEmpty()
+            if (schoolId.isNotBlank()) available[0] = initial.copy(schoolId = schoolId)
+        }
         val first = available.firstOrNull()
         val knownSchools = (schools + available.mapNotNull {
             it.schoolId.takeIf(String::isNotBlank)?.let { sid -> Institution(sid, "Учебное заведение группы ${it.name}") }
@@ -112,12 +126,21 @@ class DnevnikApi(
     suspend fun schedule(account: Account, start: LocalDate, token: String, cachedBells: List<JSONObject>? = null): Schedule {
         val end = start.plusDays(6)
         val range = "startDate=$start&endDate=${end}T23:59:59"
-        val raw = account.person.takeIf(String::isNotBlank)?.let {
-            optional("Личное расписание", "persons/$it/groups/${account.groupId}/schedules?$range", token)
+        var days: List<JSONObject>? = null
+        val personal = account.person.takeIf(String::isNotBlank)?.let {
+            try {
+                val candidate = optionalRows("Личное расписание", "persons/$it/groups/${account.groupId}/schedules?$range", token, "days")
+                candidate?.flatMap { day -> day.rows("lessons").map { lesson -> lesson to day } }?.also { entries ->
+                    entries.forEach { normalizeLesson(it.first, it.second) }
+                    days = candidate
+                }
+            } catch (e: ApiFailure) {
+                if (e.status != 422) throw e
+                log.add(Diagnostic("Личное расписание · формат", 422, 0))
+                null
+            }
         }
-        val days = raw?.rows("days")
-        val records = days?.flatMap { day -> day.rows("lessons").map { it to day } }
-            ?: fetch("Расписание группы", "edu-groups/${account.groupId}/lessons/$start/${end}T23:59:59", token)
+        val records = personal ?: fetch("Расписание группы", "edu-groups/${account.groupId}/lessons/$start/${end}T23:59:59", token)
                 .rows("lessons").map { it to JSONObject() }
         val bells = if (records.any { normalizeLesson(it.first, it.second).let { l -> l.start.isBlank() || l.end.isBlank() } })
             cachedBells ?: optional("Расписание звонков", "edu-groups/${account.groupId}/timetables", token)?.let { table ->
@@ -171,10 +194,25 @@ internal fun JSONObject.identifier(vararg keys: String): String = keys.firstNotN
     }
 }.orEmpty()
 internal fun JSONObject.array(key: String): List<JSONObject> = optJSONArray(key)?.rows().orEmpty()
-internal fun Any.rows(vararg keys: String): List<JSONObject> {
-    val array = when (this) { is JSONArray -> this; is JSONObject -> keys.firstNotNullOfOrNull(::optJSONArray); else -> null }
-    return array?.let { (0 until it.length()).map { index -> it.optJSONObject(index) ?: throw ApiFailure(422, "Формат ответа") } }
-        ?: throw ApiFailure(422, "Формат ответа")
+internal fun Any.responseRecord(vararg keys: String): JSONObject? = findRecord(keys, 0)
+private fun Any.findRecord(keys: Array<out String>, depth: Int): JSONObject? {
+    if (depth >= 5 || this !is JSONObject) return null
+    if (id().isNotBlank()) return this
+    for (key in keys.toList() + listOf("data", "result", "response")) {
+        opt(key)?.findRecord(keys, depth + 1)?.let { return it }
+    }
+    return null
+}
+internal fun Any.rows(vararg keys: String): List<JSONObject> = findRows(keys, 0)
+private fun Any.findRows(keys: Array<out String>, depth: Int): List<JSONObject> {
+    if (this is JSONArray) return (0 until length()).map { index -> optJSONObject(index) ?: throw ApiFailure(422, "Формат ответа") }
+    if (depth < 5 && this is JSONObject) {
+        for (key in keys.toList() + listOf("items", "Items", "data", "result", "response")) {
+            val child = opt(key) ?: continue
+            try { return child.findRows(keys, depth + 1) } catch (e: ApiFailure) { if (e.status != 422) throw e }
+        }
+    }
+    throw ApiFailure(422, keys.firstOrNull() ?: "Формат ответа")
 }
 private fun JSONArray.strings(): List<String> = (0 until length()).mapNotNull {
     when (val value = opt(it)) { is JSONObject -> value.id(); is String, is Number -> value.toString(); else -> null }
