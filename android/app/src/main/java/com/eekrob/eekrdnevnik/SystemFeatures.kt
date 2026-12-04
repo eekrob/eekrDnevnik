@@ -1,6 +1,7 @@
 package com.eekrob.eekrdnevnik
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -44,10 +45,15 @@ class ScheduleTile : TileService() {
         super.onClick()
         unlockAndRun {
             if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(screenPending(this, "schedule", 920))
-            else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(screenIntent(this, "schedule").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
+            else openLegacy()
+        }
+    }
+
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    @Suppress("DEPRECATION")
+    private fun openLegacy() {
+        if (Build.VERSION.SDK_INT < 34) {
+            startActivityAndCollapse(screenIntent(this, "schedule").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
 }

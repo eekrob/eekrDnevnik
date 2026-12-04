@@ -32,8 +32,8 @@ class CoreTest {
     }
     @Test fun breakUsesTheEndOfTheCurrentLesson() {
         val plan = lessons()
-        assertEquals(15L, dayState(plan, Instant.parse("2026-09-07T04:15:00Z"), zone).breakMinutes)
-        assertEquals(15L, dayState(plan, Instant.parse("2026-09-07T05:30:00Z"), zone).breakMinutes)
+        assertEquals(15L, dayState(plan, Instant.parse("2026-09-07T04:15:00Z"), zone).breakMinutes ?: -1L)
+        assertEquals(15L, dayState(plan, Instant.parse("2026-09-07T05:30:00Z"), zone).breakMinutes ?: -1L)
         assertEquals("Перемена", dayState(plan, Instant.parse("2026-09-07T05:30:00Z"), zone).state)
     }
     @Test fun pageCoverage() {
