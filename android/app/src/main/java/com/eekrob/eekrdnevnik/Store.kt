@@ -191,6 +191,7 @@ class DnevnikStore(private val context: Context) {
             db.deleteAccount(id)
         }
         context.cacheDir.resolve("schedule").deleteRecursively()
+        StudyFiles.folder(context, id).deleteRecursively()
         val active = if (mutable.value.account?.id == id) "none" else prefsFile.getString("active", "none").orEmpty()
         Notifications.stopLive(context)
         Notifications.clear(context)

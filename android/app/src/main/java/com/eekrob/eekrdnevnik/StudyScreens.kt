@@ -80,6 +80,8 @@ import java.time.LocalDate
     var filter by remember { mutableStateOf("Все") }
     var grouping by remember { mutableStateOf("По сроку") }
     var add by remember { mutableStateOf(false) }
+    var showFiles by remember { mutableStateOf(false) }
+    val owner = state.account?.id ?: if (state.manual) "manual" else "demo"
     var name by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(LocalDate.now(state.prefs.zoneId()).toString()) }
@@ -100,6 +102,7 @@ import java.time.LocalDate
                 EekrMenu(grouping, listOf("По сроку", "По предмету"), { it }) { grouping = it }
             }
             EekrButton("Добавить своё задание", primary = true) { add = true }
+            EekrButton("eekr Files · Учебные материалы") { showFiles = true }
         }
         if (groups.isEmpty()) item { EekrEmpty("Заданий нет") }
         groups.forEach { (group, rows) ->
@@ -115,9 +118,7 @@ import java.time.LocalDate
                     Text(row.text)
                     if (row.priority > 0) Caption("Приоритет", Eekr.current.warning)
                     Caption(row.date.ifBlank { "Без срока" } + if (row.id.startsWith("local-")) " · Личное" else "")
-                    row.attachments.forEach { file -> EekrButton(file.name) {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(file.url))) }
-                    } }
+                    row.attachments.forEach { file -> key(owner, file.url) { StudyAttachmentRow(file, owner) } }
                     if (row.id.startsWith("local-")) TextButton({ scope.launch {
                         store.editData { data -> data.copy(localTasks = data.localTasks.filterNot { it.id == row.id }, done = data.done - row.id) }
                     } }) { Text("Удалить") }
@@ -125,6 +126,7 @@ import java.time.LocalDate
             }
         }
     }
+    if (showFiles) StudyFilesDialog(owner) { showFiles = false }
     if (add) AlertDialog(onDismissRequest = { add = false }, title = { Text("Новое задание") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             EekrField(name, { name = it }, "Предмет или название")
