@@ -232,6 +232,7 @@ class MainActivity : FragmentActivity() {
         val date = now.atZone(zone).toLocalDate()
         val data = state.data
         val day = remember(data.weeks, now, zone) { dayState(data.lessons, now, zone) }
+        val scheduleKnown = state.account == null || data.weeks.containsKey(monday(date).toString())
         Pages {
             item {
                 Text(date.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.forLanguageTag("ru"))), color = Eekr.current.muted)
@@ -241,31 +242,34 @@ class MainActivity : FragmentActivity() {
                 when (block) {
                     "live" -> item {
                         EekrCard(glass = true) {
-                            Caption(day.state, Eekr.current.accent)
-                            val focus = day.current ?: day.next
-                            Text(focus?.name ?: day.nextDay?.let { "Следующий учебный день · ${it.date}" }
-                                ?: if (state.account != null && state.data.lastSync == 0L) "Ожидаем расписание" else "Свободное время",
+                            Caption(if (scheduleKnown) day.state else "Нет подтверждённых данных на сегодня", if (scheduleKnown) Eekr.current.accent else Eekr.current.warning)
+                            val focus = if (scheduleKnown) day.current ?: day.next else null
+                            Text(if (!scheduleKnown) { if (state.busy) "Загружаем расписание" else "Расписание не загружено" }
+                                else focus?.name ?: day.nextDay?.let { "Следующий учебный день · ${it.date}" } ?: "Свободное время",
                                 style = MaterialTheme.typography.titleLarge)
                             if (focus != null) Caption("№${focus.number} · ${focus.details}")
-                            day.target?.let {
+                            if (!scheduleKnown) EekrButton("Повторить загрузку", enabled = !state.busy) { lifecycleScope.launch { dnevnik.refresh(force = true) } }
+                            if (scheduleKnown) day.target?.let {
                                 Caption(if (day.current != null) "До конца занятия" else "До начала занятия")
                                 Text(countdown(Duration.between(now, it).seconds), color = Eekr.current.accent,
                                     fontFamily = EekrBrand.current, fontSize = 33.sp)
                             }
-                            if (day.current != null) {
+                            if (scheduleKnown && day.current != null) {
                                 EekrProgress(day.progress)
                                 day.next?.let { Caption("Следующая · ${it.name} · ${it.start}") }
                             }
-                            day.breakMinutes?.let { Caption("Перемена · $it мин") }
+                            if (scheduleKnown) day.breakMinutes?.let { Caption("Перемена · $it мин") }
                         }
                     }
                     "schedule" -> item {
                         EekrCard {
                             Text("Учебный день", style = MaterialTheme.typography.titleMedium)
-                            Text("Осталось ${day.remaining} · Отменено ${day.cancelled}")
-                            val end = day.active.maxOfOrNull { it.end }.orEmpty()
-                            if (end.isNotBlank()) Caption("Окончание · $end")
-                            EekrProgress(day.dayProgress)
+                            if (scheduleKnown) {
+                                Text("Осталось ${day.remaining} · Отменено ${day.cancelled}")
+                                val end = day.active.maxOfOrNull { it.end }.orEmpty()
+                                if (end.isNotBlank()) Caption("Окончание · $end")
+                                EekrProgress(day.dayProgress)
+                            } else Caption("Количество пар неизвестно до успешной загрузки", Eekr.current.warning)
                             EekrButton("Открыть расписание") { route.value = "schedule" }
                             if (day.nextDay == null && state.account != null) EekrButton("Найти ближайший учебный день", enabled = !state.busy) {
                                 lifecycleScope.launch { dnevnik.refresh(date, horizon = 4) }
@@ -369,7 +373,14 @@ class MainActivity : FragmentActivity() {
                 EekrMenu(filter, listOf("Все", "Действующие", "Отменённые"), { it }) { filter = it }
                 if (state.manual) EekrButton("Добавить занятие", primary = true) { newLesson = true }
             }
-            if (rows.isEmpty()) item { EekrEmpty("Занятий не видно", "Проверь дату, фильтры и статус синхронизации.") }
+            if (rows.isEmpty()) item {
+                val loaded = state.account == null || generateSequence(monday(from)) { it.plusWeeks(1) }
+                    .takeWhile { it <= end }.all { state.data.weeks.containsKey(it.toString()) }
+                if (!loaded) {
+                    EekrEmpty("Расписание не загружено", if (state.busy) "Получаем данные Дневник.ру" else "Не удалось подтвердить расписание на выбранный период.")
+                    EekrButton("Повторить загрузку", enabled = !state.busy) { lifecycleScope.launch { dnevnik.refresh(from, force = true, horizon = if (scope == "Месяц") 4 else 0) } }
+                } else EekrEmpty("Занятий не видно", "Проверь дату и фильтры.")
+            }
             rows.groupBy(Lesson::date).forEach { (day, lessons) ->
                 item { Caption(day, Eekr.current.accent) }
                 items(lessons, key = { "$day-${it.id}" }) { lesson ->
