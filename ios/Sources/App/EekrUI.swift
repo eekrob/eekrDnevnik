@@ -114,16 +114,87 @@ struct EekrButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.isEnabled) private var enabled
     var emphasized = false
+    var destructive = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(EekrType.body(14))
-            .foregroundStyle(emphasized ? palette.background : palette.text)
+            .foregroundStyle(destructive ? palette.error : emphasized ? palette.background : palette.text)
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 13)
-            .frame(minHeight: 43)
-            .background(emphasized ? palette.accent : palette.raised, in: .rect(cornerRadius: palette.control))
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .background(destructive ? palette.error.opacity(0.08) : emphasized ? palette.accent : palette.raised, in: .rect(cornerRadius: palette.control))
+            .overlay {
+                RoundedRectangle(cornerRadius: palette.control)
+                    .strokeBorder(destructive ? palette.error.opacity(0.65) : emphasized ? Color.clear : palette.border)
+            }
+            .contentShape(.rect)
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.72 : 1)
             .scaleEffect(configuration.isPressed && !reduced ? 0.98 : 1)
             .animation(reduced ? nil : .easeOut(duration: palette.animation), value: configuration.isPressed)
+    }
+}
+
+struct EekrMenu<Content: View>: View {
+    @Environment(\.eekr) private var palette
+    @Environment(\.isEnabled) private var enabled
+    let title: String
+    let value: String?
+    let content: Content
+
+    init(_ title: String, value: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.value = value
+        self.content = content()
+    }
+
+    var body: some View {
+        Menu {
+            content
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let value {
+                        Text(title).font(EekrType.body(11, .caption)).foregroundStyle(palette.muted)
+                        Text(value).font(EekrType.body(14)).foregroundStyle(palette.text)
+                    } else {
+                        Text(title).font(EekrType.body(14)).foregroundStyle(palette.text)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .background(palette.raised, in: .rect(cornerRadius: palette.control))
+            .overlay { RoundedRectangle(cornerRadius: palette.control).strokeBorder(palette.border) }
+            .contentShape(.rect)
+            .opacity(enabled ? 1 : 0.5)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(value ?? "")
+    }
+}
+
+struct EekrIconButtonStyle: ButtonStyle {
+    @Environment(\.eekr) private var palette
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(palette.accent)
+            .frame(width: 44, height: 44)
+            .background(palette.raised, in: .rect(cornerRadius: palette.control))
+            .overlay { RoundedRectangle(cornerRadius: palette.control).strokeBorder(palette.border) }
+            .contentShape(.rect)
+            .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
     }
 }
 
