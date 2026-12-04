@@ -96,9 +96,9 @@ struct RootScreen: View {
                                 EekrCaption(store.demo ? "Демонстрация" : "Ручной режим", tone: palette.accent)
                             } else {
                                 Button { Task { await store.refresh(force: true) } } label: {
-                                    Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                                    Image(systemName: "arrow.clockwise")
                                 }
-                                .foregroundStyle(palette.accent)
+                                .buttonStyle(EekrIconButtonStyle())
                                 .accessibilityLabel("Обновить")
                                 .disabled(store.busy)
                             }
@@ -170,6 +170,7 @@ struct RootScreen: View {
                             Label("Главная", systemImage: "chevron.left")
                                 .frame(minHeight: 44)
                         }
+                        .buttonStyle(EekrButtonStyle())
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, palette.inset)
                         ChangesScreen(changes: store.data.changes)
@@ -232,6 +233,8 @@ struct ScreenPages<Content: View>: View {
                 .padding(.vertical, palette.spacing)
         }
         .scrollDismissesKeyboard(.interactively)
+        .background(palette.background)
+        .safeAreaPadding(.bottom, 12)
     }
 }
 
