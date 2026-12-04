@@ -21,9 +21,8 @@ struct GradesScreen: View {
         ScreenPages {
             Text("Оценки").font(EekrType.brand(23, .title))
             HStack {
-                Menu(subject) { ForEach(subjects, id: \.self) { name in Button(name) { subject = name } } }
-                Spacer()
-                Menu("\(span) дней") { ForEach([7, 14, 30], id: \.self) { days in Button("\(days) дней") { span = days } } }
+                EekrMenu("Предмет", value: subject) { ForEach(subjects, id: \.self) { name in Button(name) { subject = name } } }
+                EekrMenu("Период", value: "\(span) дней") { ForEach([7, 14, 30], id: \.self) { days in Button("\(days) дней") { span = days } } }
             }
             if grades.isEmpty { EekrEmpty(title: "Оценок за период нет", detail: "Проверь выбранный предмет и доступ к разделу.") }
             else {
@@ -84,9 +83,9 @@ struct HomeworkScreen: View {
             Text("Задания").font(EekrType.brand(23, .title))
             EekrCaption("Выполнено \(tasks.filter { completed.contains($0.id) }.count) из \(tasks.count) · отметки хранятся на устройстве")
             EekrField(label: "Поиск", value: $query)
-            HStack(spacing: 18) {
-                Menu(filter) { ForEach(["Все", "В работе", "Выполненные"], id: \.self) { option in Button(option) { filter = option } } }
-                Menu(grouping) { ForEach(["По сроку", "По предмету"], id: \.self) { option in Button(option) { grouping = option } } }
+            HStack(spacing: 8) {
+                EekrMenu("Статус", value: filter) { ForEach(["Все", "В работе", "Выполненные"], id: \.self) { option in Button(option) { filter = option } } }
+                EekrMenu("Группировка", value: grouping) { ForEach(["По сроку", "По предмету"], id: \.self) { option in Button(option) { grouping = option } } }
             }
             Button("Добавить своё задание") { showingEditor = true }.buttonStyle(EekrButtonStyle(emphasized: true))
             if groups.isEmpty { EekrEmpty(title: "Заданий нет") }
@@ -102,12 +101,12 @@ struct HomeworkScreen: View {
                         EekrCaption(task.date + (task.id.hasPrefix("local-") ? " · Личное" : ""))
                         ForEach(task.attachments.indices, id: \.self) { index in
                             let attachment = task.attachments[index]
-                            if let url = URL(string: attachment.url), url.scheme == "https" { Link(attachment.name, destination: url) }
+                            if let url = URL(string: attachment.url), url.scheme == "https" { Link(destination: url) { Label(attachment.name, systemImage: "paperclip") }.buttonStyle(EekrButtonStyle()) }
                         }
                         if task.id.hasPrefix("local-") {
                             Button("Удалить", role: .destructive) {
                                 store.edit { $0.localTasks.removeAll { $0.id == task.id }; $0.done.remove(task.id) }
-                            }
+                            }.buttonStyle(EekrButtonStyle(destructive: true))
                         }
                     }
                 }
@@ -195,18 +194,18 @@ struct SettingsScreen: View {
         EekrCard {
             Text("Аккаунты").font(EekrType.brand(14))
             if let account = store.account {
-                Text(account.name)
-                Menu(account.groups.first { $0.id == account.groupId }?.name ?? "Учебная группа") {
+                Label(account.name, systemImage: "person.crop.circle").font(EekrType.body(16))
+                EekrMenu("Учебная группа", value: account.groups.first { $0.id == account.groupId }?.name ?? "Не выбрана") {
                     ForEach(account.groups) { group in Button(group.name) { store.select(group: group.id) } }
                 }.disabled(account.groups.isEmpty)
-                Menu(account.schools.first { $0.id == account.schoolId }?.name ?? "Учебное заведение") {
+                EekrMenu("Учебное заведение", value: account.schools.first { $0.id == account.schoolId }?.name ?? "Не выбрано") {
                     ForEach(account.schools) { school in
                         Button(school.name) {
                             store.select(group: account.groups.first { $0.schoolId == school.id }?.id ?? account.groupId, school: school.id)
                         }
                     }
                 }.disabled(account.schools.isEmpty)
-                Button("Удалить аккаунт с устройства", role: .destructive) { signingOut = true }
+                Button("Удалить аккаунт с устройства", role: .destructive) { signingOut = true }.buttonStyle(EekrButtonStyle(destructive: true))
             }
             ForEach(store.accounts.filter { $0.id != store.account?.id }) { account in
                 Button(account.name) { store.choose(account.id); Task { await store.refresh() } }.buttonStyle(EekrButtonStyle())
@@ -221,16 +220,21 @@ struct SettingsScreen: View {
     private var appearance: some View {
         EekrCard {
             Text("Оформление и время").font(EekrType.brand(14))
-            Menu(store.prefs.theme) {
+            EekrMenu("Тема оформления", value: store.prefs.theme == "System" ? "Системная" : store.prefs.theme) {
                 ForEach(["System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass"], id: \.self) { theme in
-                    Button(theme) { store.configure { $0.theme = theme } }
+                    Button(theme == "System" ? "Системная" : theme) { store.configure { $0.theme = theme } }
                 }
             }
-            Menu("Цвет акцента") {
-                let options = [("Фирменный", ""), ("Зелёный", "B4CE96"), ("Красный", "FF8886"), ("Синий", "9DBBFF")]
-                ForEach(options.indices, id: \.self) { i in Button(options[i].0) { store.configure { $0.accent = options[i].1 } } }
+            let options = [("Фирменный", ""), ("Зелёный", "B4CE96"), ("Красный", "FF8886"), ("Синий", "9DBBFF")]
+            EekrMenu("Цвет акцента", value: options.first { $0.1 == store.prefs.accent }?.0 ?? "Пользовательский") {
+                ForEach(options.indices, id: \.self) { i in
+                    Button { store.configure { $0.accent = options[i].1 } } label: {
+                        if options[i].1 == store.prefs.accent { Label(options[i].0, systemImage: "checkmark") }
+                        else { Text(options[i].0) }
+                    }
+                }
             }
-            EekrCaption("Непрозрачность панелей")
+            HStack { EekrCaption("Непрозрачность панелей"); Spacer(); EekrCaption("\(Int(store.prefs.opacity * 100))%") }
             Slider(value: binding(\.opacity), in: 0.45...1, step: 0.05)
             Toggle("Компактный интерфейс", isOn: binding(\.compact))
             Toggle("Анимации", isOn: binding(\.motion))
@@ -244,7 +248,7 @@ struct SettingsScreen: View {
                 Task { await store.refresh() }
             }.buttonStyle(EekrButtonStyle())
             if !message.isEmpty { EekrCaption(message, tone: palette.warning) }
-            Button("Блоки главной") { order.toggle() }.buttonStyle(EekrButtonStyle())
+            Button { order.toggle() } label: { Label("Блоки главной", systemImage: order ? "chevron.up" : "chevron.down") }.buttonStyle(EekrButtonStyle())
             if order { dashboardOrder }
         }
     }
@@ -260,7 +264,7 @@ struct SettingsScreen: View {
                 }
             }))
             Toggle("Тихий режим", isOn: binding(\.quiet))
-            Menu("За \(store.prefs.leadMinutes) мин") {
+            EekrMenu("Напоминать заранее", value: "За \(store.prefs.leadMinutes) мин") {
                 ForEach([1, 5, 10, 15, 30, 60], id: \.self) { value in Button("\(value) мин") { store.configure { $0.leadMinutes = value } } }
             }
             if DeviceProtection.available() {
@@ -295,10 +299,10 @@ struct SettingsScreen: View {
                 ForEach(Array(store.diagnostics.suffix(12).enumerated()), id: \.offset) { _, entry in
                     EekrCaption("\(entry.method) · \(entry.status) · \(entry.durationMs) мс")
                 }
-                ShareLink(item: store.exportDiagnostics()) { Text("Экспорт отчёта") }
+                ShareLink(item: store.exportDiagnostics()) { Label("Экспорт отчёта", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle())
             }
-            ShareLink(item: store.exportSettings()) { Text("Экспорт настроек") }
-            Button("Импорт настроек") { importing = true }
+            ShareLink(item: store.exportSettings()) { Label("Экспорт настроек", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle())
+            Button { importing = true } label: { Label("Импорт настроек", systemImage: "square.and.arrow.down") }.buttonStyle(EekrButtonStyle())
             Button("Обновления") { updates = true }.buttonStyle(EekrButtonStyle())
             EekrCaption("eekrDnevnik \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0") · Неофициальный клиент")
         }
@@ -316,7 +320,7 @@ struct SettingsScreen: View {
                     if let index = items.firstIndex(of: key), index > 0 {
                         Button { store.configure { $0.dashboard.swapAt(index, index - 1) } } label: {
                             Image(systemName: "chevron.up")
-                        }.accessibilityLabel("Поднять блок")
+                        }.buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Поднять блок")
                     }
                 }
             }
