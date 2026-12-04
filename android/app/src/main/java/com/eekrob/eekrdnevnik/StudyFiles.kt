@@ -83,7 +83,7 @@ object StudyFiles {
         }
         error("Слишком много перенаправлений")
     }
-    suspend fun import(context: Context, owner: String, uri: Uri): File = withContext(Dispatchers.IO) {
+    suspend fun importFile(context: Context, owner: String, uri: Uri): File = withContext(Dispatchers.IO) {
         val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: "Документ"
@@ -141,7 +141,7 @@ object StudyFiles {
         if (uris.isNotEmpty()) scope.launch {
             importing = true
             try {
-                uris.forEach { StudyFiles.import(context, owner, it) }
+                uris.forEach { StudyFiles.importFile(context, owner, it) }
                 message = ""
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { message = "Не удалось импортировать один из файлов" }

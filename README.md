@@ -15,7 +15,7 @@
 | eekrDnevnik.ipa | Установка на устройства, разрешённые профилями Apple |
 | eekrDnevnik-unsigned.ipa | Пакет для подписания в артефактах Actions |
 
-[API](docs/API.md) · [Архитектура](docs/ARCHITECTURE.md) · [Подпись и CI](docs/BUILD.md) · [Статус функций](docs/STATUS.md)
+[API](docs/API.md) · [Архитектура](docs/ARCHITECTURE.md) · [Подпись и CI](docs/BUILD.md) · [Статус функций](docs/STATUS.md) · [Дорожная карта](docs/ROADMAP.md)
 
 ## Демо на iPhone
 

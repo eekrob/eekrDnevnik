@@ -27,4 +27,17 @@ final class ApiCompatibilityTests: XCTestCase {
         XCTAssertEqual(try rows(input, "days").first?.text("date"), "2026-12-04")
         XCTAssertThrowsError(try rows(["unexpected": true], "days"))
     }
+
+    func testAttachmentReferencesAndInlineObjects() throws {
+        let source: Record = ["id_str": "42", "text": "Read", "files": ["100", 101, ["id_str": "100"], ["name": "photo.jpg", "downloadUrl": "https://example.com/photo.jpg"], "999"]]
+        let pack: Record = ["files": [
+            ["id_str": "100", "name": "notes.pdf", "downloadUrl": "https://example.com/notes.pdf"],
+            ["id_str": "101", "name": "exercise.docx", "downloadUrl": "https://example.com/exercise.docx"]
+        ]]
+        let task = normalizeHomework(source, pack)
+        XCTAssertEqual(task.attachments.map(\.name), ["notes.pdf", "exercise.docx", "photo.jpg"])
+        let plain = normalizeHomework(["id_str": "42", "text": "Read"], [:])
+        XCTAssertEqual(mergeHomework([plain], [task])?.first?.attachments.count, 3)
+        XCTAssertNil(mergeHomework(nil, nil))
+    }
 }

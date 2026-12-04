@@ -65,4 +65,14 @@ class ApiCompatibilityTest {
         assertEquals("Math", result.week.rows.single().name)
         assertEquals("", result.week.rows.single().start)
     }
+
+    @Test fun attachmentReferencesAndInlineObjects() {
+        val source = JSONObject("""{"id_str":"42","text":"Read","files":["100",101,{"id_str":"100"},{"name":"photo.jpg","downloadUrl":"https://example.com/photo.jpg"},"999"]}""")
+        val pack = JSONObject("""{"files":[{"id_str":"100","name":"notes.pdf","downloadUrl":"https://example.com/notes.pdf"},{"id_str":"101","name":"exercise.docx","downloadUrl":"https://example.com/exercise.docx"}]}""")
+        val task = normalizeHomework(source, pack)
+        assertEquals(listOf("notes.pdf", "exercise.docx", "photo.jpg"), task.attachments.map { it.name })
+        val plain = normalizeHomework(JSONObject("""{"id_str":"42","text":"Read"}"""), JSONObject())
+        assertEquals(3, mergeHomework(listOf(plain), listOf(task))?.first()?.attachments?.size)
+        assertEquals(null, mergeHomework(null, null))
+    }
 }
