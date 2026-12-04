@@ -76,8 +76,15 @@ class DnevnikApi(
         try { fetch(label, path, token) }
         catch (e: ApiFailure) { if (e.status in listOf(403, 404)) null else throw e }
 
+    private fun parseRows(label: String, raw: Any, vararg keys: String): List<JSONObject> = try {
+        raw.rows(*keys)
+    } catch (e: ApiFailure) {
+        log.add(Diagnostic("$label · ${raw.safeShape()}", 422, 0))
+        throw ApiFailure(422, label)
+    }
+
     private suspend fun optionalRows(label: String, path: String, token: String, vararg keys: String): List<JSONObject>? =
-        try { optional(label, path, token)?.rows(*keys) }
+        try { optional(label, path, token)?.let { parseRows(label, it, *keys) } }
         catch (e: ApiFailure) {
             if (e.status != 422) throw e
             log.add(Diagnostic("$label · формат", 422, 0))
@@ -130,7 +137,7 @@ class DnevnikApi(
         val personal = account.person.takeIf(String::isNotBlank)?.let {
             try {
                 val candidate = optionalRows("Личное расписание", "persons/$it/groups/${account.groupId}/schedules?$range", token, "days")
-                candidate?.flatMap { day -> day.rows("lessons").map { lesson -> lesson to day } }?.also { entries ->
+                candidate?.flatMap { day -> day.scheduleLessons().map { lesson -> lesson to day } }?.also { entries ->
                     entries.forEach { normalizeLesson(it.first, it.second) }
                     days = candidate
                 }
@@ -140,14 +147,41 @@ class DnevnikApi(
                 null
             }
         }
-        val records = personal ?: fetch("Расписание группы", "edu-groups/${account.groupId}/lessons/$start/${end}T23:59:59", token)
-                .rows("lessons").map { it to JSONObject() }
+        suspend fun groupLessons(from: LocalDate, to: LocalDate): List<Pair<JSONObject, JSONObject>> {
+            val label = "Расписание группы"
+            val raw = fetch(label, "edu-groups/${account.groupId}/lessons/$from/${to}T23:59:59", token)
+            val pack = raw as? JSONObject ?: JSONObject()
+            val entries = parseRows(label, raw, "lessons").flatMap { item ->
+                if (item.has("lessons")) item.scheduleLessons().map { it to item }
+                else listOf(item to pack)
+            }
+            entries.forEach { normalizeLesson(it.first, it.second) }
+            return entries
+        }
+        val records = personal ?: try {
+            groupLessons(start, end)
+        } catch (e: ApiFailure) {
+            if (e.status != 422) throw e
+            log.add(Diagnostic("Расписание группы · резерв по дням", 422, 0))
+            val entries = mutableListOf<Pair<JSONObject, JSONObject>>()
+            for (offset in 0L..6L) {
+                val day = start.plusDays(offset)
+                entries += groupLessons(day, day)
+            }
+            entries
+        }
         val bells = if (records.any { normalizeLesson(it.first, it.second).let { l -> l.start.isBlank() || l.end.isBlank() } })
-            cachedBells ?: optional("Расписание звонков", "edu-groups/${account.groupId}/timetables", token)?.let { table ->
-                if (table is JSONObject && table.has("Items")) table.array("Items")
-                else if (table is JSONArray) table.rows().flatMap { it.array("Items") }
-                else emptyList()
-            }.orEmpty() else cachedBells.orEmpty()
+            cachedBells ?: try {
+                optional("Расписание звонков", "edu-groups/${account.groupId}/timetables", token)?.let { table ->
+                    parseRows("Расписание звонков", table, "Items", "items", "timetables").flatMap {
+                        if (it.has("Items") || it.has("items")) it.array("Items").ifEmpty { it.array("items") } else listOf(it)
+                    }
+                }.orEmpty()
+            } catch (e: ApiFailure) {
+                if (e.status != 422) throw e
+                log.add(Diagnostic("Расписание звонков · формат", 422, 0))
+                emptyList()
+            } else cachedBells.orEmpty()
         val rows = records.map { normalizeLesson(it.first, it.second, bells) }
             .filter { it.date in start.toString()..end.toString() }.distinctBy(Lesson::id).sortedWith(lessonOrder)
         val home = days?.takeIf { it.isNotEmpty() && it.all { d -> d.optJSONArray("homeworks") != null } }
@@ -158,12 +192,11 @@ class DnevnikApi(
     suspend fun grades(account: Account, date: LocalDate, lessons: List<Lesson>, token: String): List<Grade> {
         if (account.person.isBlank()) return emptyList()
         val start = date.minusDays(29)
-        val raw = fetch("Оценки", "persons/${account.person}/edu-groups/${account.groupId}/marks/$start/${date}T23:59:59", token)
-            .rows("marks")
+        val raw = parseRows("Оценки", fetch("Оценки", "persons/${account.person}/edu-groups/${account.groupId}/marks/$start/${date}T23:59:59", token), "marks")
         val known = lessons.associate { it.id to it.name }.toMutableMap()
         if (raw.any { it.optJSONObject("subject")?.text("name").isNullOrBlank() && it.identifier("lesson_str", "lesson") !in known }) {
-            optional("Предметы для оценок", "edu-groups/${account.groupId}/lessons/$start/${date}T23:59:59", token)
-                ?.rows("lessons")?.forEach { lesson ->
+            optionalRows("Предметы для оценок", "edu-groups/${account.groupId}/lessons/$start/${date}T23:59:59", token, "lessons")
+                ?.forEach { lesson ->
                     lesson.optJSONObject("subject")?.text("name")?.takeIf(String::isNotBlank)?.let { known[lesson.id()] = it }
                 }
         }
@@ -179,7 +212,9 @@ class DnevnikApi(
     suspend fun homework(account: Account, date: LocalDate, token: String): List<Homework>? {
         if (account.schoolId.isBlank()) return null
         val reply = fetch("Домашние задания", "users/me/school/${account.schoolId}/homeworks?startDate=$date&endDate=${date.plusDays(6)}T23:59:59", token)
-        return reply.rows("works").map { normalizeHomework(it, reply as? JSONObject ?: JSONObject()) }.distinctBy(Homework::id)
+        val pack = reply.payloadPack("works", "homeworks", "homework") ?: reply as? JSONObject ?: JSONObject()
+        return parseRows("Домашние задания", reply, "works", "homeworks", "homework")
+            .map { normalizeHomework(it, pack) }.distinctBy(Homework::id)
     }
 }
 
@@ -193,7 +228,37 @@ internal fun JSONObject.identifier(vararg keys: String): String = keys.firstNotN
         else -> value?.toString()?.takeIf { it.matches(Regex("[0-9]+")) }
     }
 }.orEmpty()
-internal fun JSONObject.array(key: String): List<JSONObject> = optJSONArray(key)?.rows().orEmpty()
+internal fun JSONObject.array(key: String): List<JSONObject> {
+    val array = optJSONArray(key) ?: return emptyList()
+    return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+}
+private fun JSONObject.scheduleLessons(): List<JSONObject> =
+    if (has("lessons") && isNull("lessons")) emptyList() else rows("lessons", "Lessons")
+private fun Any.payloadPack(vararg keys: String, depth: Int = 0): JSONObject? {
+    if (depth >= 5 || this !is JSONObject) return null
+    if (keys.any { opt(it) is JSONArray }) return this
+    for (key in listOf("data", "result", "response")) {
+        opt(key)?.payloadPack(*keys, depth = depth + 1)?.let { return it }
+    }
+    return null
+}
+private fun Any.safeShape(): String {
+    val known = listOf("days", "lessons", "works", "homeworks", "items", "Items", "data", "result", "response", "subjects", "teachers")
+    return when (this) {
+        is JSONObject -> "объект [" + known.filter { has(it) }.joinToString(",") { key ->
+            val kind = when (opt(key)) {
+                is JSONArray -> "массив"
+                is JSONObject -> "объект"
+                JSONObject.NULL -> "null"
+                else -> "значение"
+            }
+            "$key:$kind"
+        } + "]"
+        is JSONArray -> "массив ($lengthSafe)"
+        else -> "неожиданный тип"
+    }
+}
+private val JSONArray.lengthSafe get() = length()
 internal fun Any.responseRecord(vararg keys: String): JSONObject? = findRecord(keys, 0)
 private fun Any.findRecord(keys: Array<out String>, depth: Int): JSONObject? {
     if (depth >= 5 || this !is JSONObject) return null
@@ -222,24 +287,24 @@ private val clockPattern = Regex("(?<![0-9])([01]?[0-9]|2[0-3]):([0-5][0-9])(?![
 private fun clocks(text: String) = clockPattern.findAll(text).map { it.groupValues[1].padStart(2, '0') + ":" + it.groupValues[2] }.toList()
 internal fun normalizeLesson(row: JSONObject, day: JSONObject, bells: List<JSONObject> = emptyList()): Lesson {
     val id = row.id()
-    val date = row.text("date").ifBlank { day.text("date") }.take(10)
+    val date = row.text("date", "lessonDate", "startDate").ifBlank { day.text("date", "day", "lessonDate") }.take(10)
     val parsed = runCatching { LocalDate.parse(date) }.getOrNull()
     if (id.isBlank() || parsed == null) throw ApiFailure(422, "Расписание")
-    val number = row.optInt("number")
+    val number = row.text("number", "lessonNumber", "LessonNumber").toIntOrNull() ?: 0
     val fallback = bells.filter { bell ->
         val days = bell.optJSONArray("DaysOfWeek")?.strings().orEmpty()
         bell.optInt("LessonNumber") == number && (days.isEmpty() ||
             days.any { it.equals(parsed.dayOfWeek.name, true) || it == (parsed.dayOfWeek.value % 7).toString() })
     }.map { clocks(it.text("Start")).firstOrNull() to clocks(it.text("Finish")).firstOrNull() }.distinct().singleOrNull()
     val hours = clocks(row.text("hours"))
-    val subject = day.array("subjects").firstOrNull { it.id() == row.identifier("subjectId", "subject") }
+    val subject = day.array("subjects").firstOrNull { it.id() == row.identifier("subjectId_str", "subjectId", "subject_str", "subject") }
     val teacherIds = (row.optJSONArray("teachers_str") ?: row.optJSONArray("teachers"))?.strings().orEmpty().sorted()
     val teachers = day.array("teachers").associateBy { it.id() }
     return Lesson(id, date, number,
         row.optJSONObject("subject")?.text("name")?.takeIf(String::isNotBlank) ?: subject?.text("name")
             ?: row.text("subjectName", "title").ifBlank { "Предмет не указан" },
         clocks(row.text("startTime", "start")).firstOrNull() ?: hours.getOrNull(0) ?: fallback?.first.orEmpty(),
-        clocks(row.text("endTime", "finish")).firstOrNull() ?: hours.getOrNull(1) ?: fallback?.second.orEmpty(),
+        clocks(row.text("endTime", "finishTime", "finish", "end")).firstOrNull() ?: hours.getOrNull(1) ?: fallback?.second.orEmpty(),
         row.text("place", "room").ifBlank { row.optJSONObject("classroom")?.text("name").orEmpty() },
         teacherIds.joinToString { teachers[it]?.let { t ->
             t.text("shortName").ifBlank { listOf(t.text("lastName"), t.text("firstName"), t.text("middleName")).filter(String::isNotBlank).joinToString(" ") }
