@@ -39,33 +39,36 @@ struct ScheduleScreen: View {
     var body: some View {
         ScreenPages {
             Text("Расписание").font(EekrType.brand(23, .title))
-            HStack {
-                Menu(scope) {
-                    ForEach(["Сегодня", "Завтра", "Неделя", "Месяц", "Дата"], id: \.self) { option in
-                        Button(option) { setScope(option) }
-                    }
+            EekrMenu("Период", value: scope) {
+                ForEach(["Сегодня", "Завтра", "Неделя", "Месяц", "Дата"], id: \.self) { option in
+                    Button(option) { setScope(option) }
                 }
+            }
+            HStack(spacing: 8) {
                 if scope == "Неделя" || scope == "Месяц" {
-                    Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 32, height: 40) }
-                        .accessibilityLabel("Назад")
-                    Button { move(1) } label: { Image(systemName: "chevron.right").frame(width: 32, height: 40) }
-                        .accessibilityLabel("Вперёд")
+                    Button { move(-1) } label: { Image(systemName: "chevron.left") }
+                        .buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Назад")
+                    Button { move(1) } label: { Image(systemName: "chevron.right") }
+                        .buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Вперёд")
                 }
-                Spacer()
-                Button { calendar = true } label: { Image(systemName: "calendar").frame(width: 36, height: 40) }.accessibilityLabel("Выбрать дату")
+                EekrCaption(start == finish ? start : "\(start) — \(finish)")
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button { calendar = true } label: { Image(systemName: "calendar") }.buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Выбрать дату")
                 if !rows.isEmpty {
                     Menu {
                         ShareLink(item: rows.map(exportLine).joined(separator: "\n")) { Label("Текстом", systemImage: "text.alignleft") }
                         Button("Подготовить PDF") { export = makeExport(rows, pdf: true) }
                         Button("Подготовить изображение") { export = makeExport(rows, pdf: false) }
-                    } label: { Image(systemName: "square.and.arrow.up").frame(width: 36, height: 40) }
-                    .accessibilityLabel("Поделиться расписанием")
+                    } label: { Image(systemName: "square.and.arrow.up").font(.system(size: 17, weight: .medium)).foregroundStyle(palette.accent)
+                        .frame(width: 44, height: 44).background(palette.raised, in: .rect(cornerRadius: palette.control))
+                        .overlay { RoundedRectangle(cornerRadius: palette.control).strokeBorder(palette.border) } }
+                    .buttonStyle(.plain).accessibilityLabel("Поделиться расписанием")
                 }
             }
-            if let export { ShareLink(item: export) { Label(export.pathExtension == "pdf" ? "Поделиться PDF" : "Поделиться изображением", systemImage: "square.and.arrow.up") } }
-            EekrCaption(start == finish ? start : "\(start) — \(finish)")
+            if let export { ShareLink(item: export) { Label(export.pathExtension == "pdf" ? "Поделиться PDF" : "Поделиться изображением", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle()) }
             EekrField(label: "Предмет, преподаватель или кабинет", value: $query)
-            Menu(filter) {
+            EekrMenu("Статус занятий", value: filter) {
                 ForEach(["Все", "Действующие", "Отменённые"], id: \.self) { option in Button(option) { filter = option } }
             }
             if store.manual { Button("Добавить занятие") { editor = true }.buttonStyle(EekrButtonStyle(emphasized: true)) }
@@ -166,6 +169,8 @@ struct LessonCard: View {
             HStack {
                 EekrCaption("\(pairs ? "Пара" : "Урок") \(lesson.number)", tone: palette.accent)
                 if lesson.cancelled { EekrCaption("Отм.", tone: palette.error) }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(palette.muted).accessibilityHidden(true)
             }
             Text(lesson.name).foregroundStyle(lesson.cancelled ? palette.error : palette.text).fixedSize(horizontal: false, vertical: true)
             if !lesson.details.isEmpty { EekrCaption(lesson.details) }
