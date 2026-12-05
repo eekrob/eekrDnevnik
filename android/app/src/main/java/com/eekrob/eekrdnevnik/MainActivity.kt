@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,11 +53,11 @@ class MainActivity : FragmentActivity() {
     private val route = MutableStateFlow("home")
     private val unlocked = MutableStateFlow(false)
     private val authorizeNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    private var oauthState: String? = null
+    private val oauth by lazy { getSharedPreferences("oauth-request", MODE_PRIVATE) }
+    private val loginMessage = MutableStateFlow("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        oauthState = savedInstanceState?.getString("oauthState")
         route.value = savedInstanceState?.getString("screenRoute") ?: "home"
         enableEdgeToEdge(SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
@@ -75,12 +76,12 @@ class MainActivity : FragmentActivity() {
                             EekrButton("Разблокировать", primary = true) { askBiometric { unlocked.value = true } }
                         }
                         !state.linked -> Welcome(state)
-                        else -> Shell(state, tab)
+                        else -> key(state.account?.cacheKey ?: if (state.demo) "demo" else "manual") { Shell(state, tab) }
                     }
                 }
             }
         }
-        if (savedInstanceState == null) routeIntent(intent)
+        if (savedInstanceState == null || intent?.data?.host == "oauth") routeIntent(intent)
     }
 
     override fun onResume() {
@@ -89,7 +90,6 @@ class MainActivity : FragmentActivity() {
     }
     override fun onStop() { super.onStop(); if (!isChangingConfigurations) unlocked.value = false }
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putString("oauthState", oauthState)
         outState.putString("screenRoute", route.value)
         super.onSaveInstanceState(outState)
     }
@@ -101,28 +101,40 @@ class MainActivity : FragmentActivity() {
         if (data.scheme != "eekrdnevnik") return
         if (data.host == "open") {
             route.value = data.lastPathSegment?.takeIf { id -> destinations.any { it.id == id } || id == "changes" } ?: "home"
-        } else if (data.host == "oauth") {
-            val expected = oauthState ?: return
-            oauthState = null
-            OAuth.token(data.toString(), expected)?.let { token -> lifecycleScope.launch {
-                dnevnik.connect(token)
-                dnevnik.refresh(force = true)
-            } }
+        } else if (data.host == "oauth" && data.path == "/callback") {
             setIntent(Intent(this, MainActivity::class.java))
+            val expected = oauth.getString("state", null)
+            val age = System.currentTimeMillis() - oauth.getLong("created", 0L)
+            val token = expected?.takeIf { age in 0..900_000L }?.let { OAuth.token(data.toString(), it) }
+            if (token == null) {
+                loginMessage.value = "Дневник.ру не вернул токен для этой попытки. Попробуй ещё раз или используй ручной вход."
+                return
+            }
+            oauth.edit().clear().apply()
+            submitLogin(token)
         }
     }
 
-    private fun startOAuth(clientId: String): Boolean {
-        if (!clientId.matches(Regex("[A-Za-z0-9._-]{6,128}"))) return false
+    private fun startOAuth() {
         val state = UUID.randomUUID().toString()
-        val url = Uri.parse("https://login.dnevnik.ru/oauth2").buildUpon()
-            .appendQueryParameter("response_type", "token")
-            .appendQueryParameter("client_id", clientId)
-            .appendQueryParameter("scope", "CommonInfo,EducationalInfo")
-            .appendQueryParameter("redirect_uri", "eekrdnevnik://oauth/callback")
-            .appendQueryParameter("state", state).build()
-        oauthState = state
-        return runCatching { CustomTabsIntent.Builder().build().launchUrl(this, url); true }.getOrElse { oauthState = null; false }
+        val url = OAuth.authorizationUrl(state = state) ?: return
+        loginMessage.value = ""
+        oauth.edit().putString("state", state).putLong("created", System.currentTimeMillis()).apply()
+        runCatching { CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url)) }.onFailure {
+            oauth.edit().clear().apply()
+            loginMessage.value = "Не удалось открыть вход. Попробуй ручной вход."
+        }
+    }
+
+    private fun submitLogin(token: String) {
+        loginMessage.value = ""
+        lifecycleScope.launch {
+            dnevnik.state.first { it.ready }
+            if (dnevnik.connect(token)) {
+                route.value = "home"
+                dnevnik.refresh(force = true)
+            }
+        }
     }
 
     private fun askBiometric(onSuccess: () -> Unit) {
@@ -139,22 +151,18 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable private fun Welcome(state: AppState) {
-        var stage by remember { mutableIntStateOf(0) }
         fun choose(id: String) = lifecycleScope.launch { dnevnik.activate(id) }
         LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 22.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(top = 32.dp, bottom = 24.dp)) {
             item { Text("eekrDnevnik", fontFamily = EekrBrand.current, fontSize = 27.sp, color = Eekr.current.text) }
             item {
                 EekrCard(glass = true) {
-                    Text(if (stage == 0) "Твой учебный день" else "Подключение Дневник.ру", style = MaterialTheme.typography.titleLarge)
+                    Text("Твой учебный день", style = MaterialTheme.typography.titleLarge)
                     Text("Расписание, отмены, оценки и задания. Неофициальный клиент Дневник.ру.")
-                    if (stage == 0) {
-                        Text("Виджеты читают локальные данные. Часовой пояс, уведомления и оформление можно настроить после входа.")
-                        EekrButton("Подключить Дневник.ру", primary = true) { stage = 1 }
-                    }
+                    Text("Виджеты читают локальные данные. Часовой пояс, уведомления и оформление можно настроить после входа.")
                 }
             }
-            if (stage == 1) item { ConnectCard(state) }
+            item { ConnectCard(state) }
             if (state.accounts.isNotEmpty()) items(state.accounts) { account -> EekrButton(account.name) { choose(account.id) } }
             item { EekrButton("Демонстрация") { choose("demo") } }
             item { EekrButton("Ручное расписание") { choose("manual") } }
@@ -163,27 +171,33 @@ class MainActivity : FragmentActivity() {
 
     @Composable private fun ConnectCard(state: AppState) {
         var supplied by remember { mutableStateOf("") }
-        var clientId by remember { mutableStateOf("") }
+        var clientId by rememberSaveable { mutableStateOf(OAuth.CLIENT_ID) }
+        var manual by rememberSaveable { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
+        val browserMessage by loginMessage.collectAsStateWithLifecycle()
         EekrCard {
-            Text("Вход", style = MaterialTheme.typography.titleMedium)
-            Text("Вставь токен или полный адрес, полученный в браузере после подтверждения доступа.")
-            EekrField(supplied, { supplied = it }, "Access Token или OAuth-ссылка", secure = true)
-            EekrButton("Проверить и сохранить", primary = true, enabled = supplied.isNotBlank() && !state.busy) {
-                val token = OAuth.token(supplied)
-                if (token == null) error = "Проверь формат ссылки или токена"
-                else {
-                    error = ""
-                    supplied = ""
-                    lifecycleScope.launch { dnevnik.connect(token); dnevnik.refresh(force = true) }
+            EekrButton("Войти через Дневник.ру", primary = true, enabled = !state.busy) {
+                error = ""
+                startOAuth()
+            }
+            EekrButton(if (manual) "Свернуть ручной вход" else "Ручной вход") { manual = !manual }
+            if (manual) {
+                EekrField(clientId, { clientId = it.trim() }, "Client ID")
+                val url = OAuth.authorizationUrl(clientId)
+                EekrButton("Открыть получение токена", enabled = url != null && !state.busy) {
+                    if (url != null) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        .onFailure { error = "Не удалось открыть браузер" }
+                }
+                Caption("После выдачи доступа скопируй полный адрес из браузера и вставь сюда.")
+                EekrField(supplied, { supplied = it }, "Ссылка с токеном или токен", secure = true)
+                EekrButton("Проверить и войти", enabled = supplied.isNotBlank() && !state.busy) {
+                    val token = OAuth.token(supplied)
+                    if (token == null) error = "Проверь формат ссылки или токена"
+                    else { error = ""; submitLogin(token) }
                 }
             }
-            EekrField(clientId, { clientId = it.trim() }, "Client ID зарегистрированной интеграции")
-            EekrButton("Открыть авторизацию в браузере", enabled = clientId.isNotBlank() && !state.busy) {
-                if (!startOAuth(clientId)) error = "Проверь Client ID и доступность браузера"
-            }
-            Caption("Для возврата в приложение укажи eekrdnevnik://oauth/callback у провайдера. Разрешения CommonInfo и EducationalInfo.")
-            val message = error.ifBlank { state.status }
+            if (state.busy) Caption("Проверяем доступ")
+            val message = error.ifBlank { browserMessage.ifBlank { state.status } }
             if (message.isNotBlank()) Caption(message, Eekr.current.error)
         }
     }
@@ -502,7 +516,7 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable private fun SettingsScreen(state: AppState) {
-        var linking by remember { mutableStateOf(false) }
+        var linking by rememberSaveable { mutableStateOf(false) }
         var zone by remember(state.prefs.zone) { mutableStateOf(state.prefs.zone) }
         var diagnostic by remember { mutableStateOf(false) }
         var order by remember { mutableStateOf(false) }
@@ -536,14 +550,16 @@ class MainActivity : FragmentActivity() {
                     state.accounts.filterNot { it.id == state.account?.id }.forEach { a ->
                         EekrButton(a.name) { lifecycleScope.launch { dnevnik.activate(a.id); dnevnik.refresh() } }
                     }
-                    EekrButton(if (linking) "Свернуть вход" else "Подключить аккаунт") { linking = !linking }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        EekrButton("Демо") { lifecycleScope.launch { dnevnik.activate("demo"); route.value = "home" } }
-                        EekrButton("Ручной режим") { lifecycleScope.launch { dnevnik.activate("manual"); route.value = "schedule" } }
+                    if (state.account == null) {
+                        EekrButton(if (linking) "Свернуть вход" else "Подключить аккаунт") { linking = !linking }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            EekrButton("Демо") { lifecycleScope.launch { dnevnik.activate("demo"); route.value = "home" } }
+                            EekrButton("Ручной режим") { lifecycleScope.launch { dnevnik.activate("manual"); route.value = "schedule" } }
+                        }
                     }
                 }
             }
-            if (linking) item { ConnectCard(state) }
+            if (state.account == null && linking) item { ConnectCard(state) }
             item {
                 EekrCard {
                     Text("Оформление и время", style = MaterialTheme.typography.titleMedium)

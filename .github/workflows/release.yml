@@ -2,6 +2,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: ['release/v*']
   workflow_dispatch:
     inputs:
       tag:
@@ -30,8 +31,16 @@ jobs:
         env:
           EEKR_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          EEKR_TAG="${EEKR_TAG#release/}"
           [[ "$EEKR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          source_ref="$(git rev-parse --verify "refs/tags/${EEKR_TAG}^{commit}")"
+          if [[ "$GITHUB_REF" == "refs/heads/release/$EEKR_TAG" && "$GITHUB_EVENT_NAME" == push ]]; then
+            source_ref="$(git rev-parse HEAD)"
+            if git show-ref --verify --quiet "refs/tags/$EEKR_TAG"; then
+              [[ "$(git rev-parse "refs/tags/$EEKR_TAG^{commit}")" == "$source_ref" ]] || exit 1
+            fi
+          else
+            source_ref="$(git rev-parse --verify "refs/tags/$EEKR_TAG^{commit}")" || exit 1
+          fi
           echo "source_ref=$source_ref" >> "$GITHUB_OUTPUT"
           echo "tag=$EEKR_TAG" >> "$GITHUB_OUTPUT"
           echo "version=${EEKR_TAG#v}" >> "$GITHUB_OUTPUT"
@@ -55,7 +64,6 @@ jobs:
     secrets: inherit
   publish:
     needs: [metadata, android, ios]
-    if: ${{ always() && needs.metadata.result == 'success' && needs.android.result == 'success' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -66,9 +74,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: eekrDnevnik-Android
-          path: out/release
+          path: out/android-release
       - uses: actions/download-artifact@v4
-        if: ${{ needs.ios.result == 'success' }}
         with:
           name: eekrDnevnik-iOS
           path: out/ios-release
@@ -76,33 +83,41 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EEKR_TAG: ${{ needs.metadata.outputs.tag }}
+          EEKR_SOURCE: ${{ needs.metadata.outputs.source_ref }}
         run: |
           set -euo pipefail
           flags=()
-          if [[ -f out/ios-release/eekrDnevnik.ipa ]]; then
-            cp out/ios-release/eekrDnevnik.ipa out/release/
-            ios='подписанный IPA. Совместимость установки зависит от профиля Apple.'
-          elif [[ -s out/ios-release/eekrDnevnik-unsigned.ipa ]]; then
-            cp out/ios-release/eekrDnevnik-unsigned.ipa out/release/
-            ios='пакет eekrDnevnik-unsigned.ipa требует подписи перед установкой.'
-            flags+=(--prerelease)
+          source_ref="$EEKR_SOURCE"
+          if gh release view "$EEKR_TAG" --json tagName >/dev/null 2>&1; then
+            echo "Release already published"
+            exit 0
+          fi
+          if git ls-remote --exit-code origin "refs/tags/$EEKR_TAG" >/dev/null; then
+            git fetch --no-tags origin "refs/tags/$EEKR_TAG"
+            [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$source_ref" ]]
+            flags+=(--verify-tag)
+          fi
+          if [[ -s out/ios-release/eekrDnevnik.ipa ]]; then
+            ios_package=out/ios-release/eekrDnevnik.ipa
+            ios='Подписанный IPA устанавливается на устройства, разрешённые профилем Apple.'
           else
-            ios='сборка iOS не завершилась успешно.'
+            ios_package=out/ios-release/eekrDnevnik-unsigned.ipa
+            ios='IPA требует подписи для приложения и виджета перед установкой.'
             flags+=(--prerelease)
           fi
-          if [[ -f out/release/eekrDnevnik.apk ]]; then
-            android='APK и AAB подписаны ключом релиза.'
+          if [[ -s out/android-release/eekrDnevnik.apk ]]; then
+            android_package=out/android-release/eekrDnevnik.apk
+            android='APK подписан ключом релиза.'
           else
-            rm out/release/eekrDnevnik-unsigned.apk
-            android='debug APK подписан временным ключом CI, AAB требует подписи.'
+            android_package=out/android-release/eekrDnevnik-debug.apk
+            android='APK подписан ключом тестовой сборки. Для обновления уже установленной версии Android требует тот же ключ.'
             flags+=(--prerelease)
           fi
-          (
-            cd out/release
-            for artifact in *; do test -s "$artifact"; unzip -tq "$artifact" >/dev/null; done
-            sha256sum * > SHA256SUMS.txt
-          )
-          cp CHANGELOG.md out/release-notes.md
-          printf '\n## Подпись и установка\n\n- Android — %s\n- iOS — %s\n' "$android" "$ios" >> out/release-notes.md
-          gh release create "$EEKR_TAG" out/release/* --verify-tag --title "eekrDnevnik $EEKR_TAG" \
-            --notes-file out/release-notes.md "${flags[@]}"
+          for package in "$android_package" "$ios_package"; do
+            test -s "$package"
+            unzip -tq "$package" >/dev/null
+          done
+          awk -v heading="## $EEKR_TAG" '$0 == heading { section = 1; next } section && /^## / { exit } section' CHANGELOG.md > out/release-notes.md
+          printf '\n## Установка\n\n- Android. %s\n- iOS. %s\n\n[Установка и вход](https://github.com/eekrob/eekrDnevnik/blob/%s/docs/INSTALL.md)\n' "$android" "$ios" "$source_ref" >> out/release-notes.md
+          gh release create "$EEKR_TAG" "$android_package" "$ios_package" --target "$source_ref" \
+            --title "eekrDnevnik $EEKR_TAG" --notes-file out/release-notes.md "${flags[@]}"

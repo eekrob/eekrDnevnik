@@ -124,7 +124,9 @@ struct HomeworkScreen: View {
                         EekrCaption(task.date + (task.id.hasPrefix("local-") ? " · Личное" : ""))
                         ForEach(task.attachments.indices, id: \.self) { index in
                             let attachment = task.attachments[index]
-                            StudyAttachmentRow(file: attachment, owner: fileOwner, downloads: store.downloads)
+                            StudyAttachmentRow(file: attachment, owner: fileOwner, downloads: store.downloads) {
+                                try await store.reloadAttachment(task.id, attachment, owner: fileOwner)
+                            }
                         }
                         if task.hasUnresolvedFiles && task.attachments.allSatisfy(\.downloadAvailable) {
                             EekrCaption("Дневник.ру пока не предоставил ссылку на вложение", tone: palette.warning)
@@ -197,7 +199,7 @@ struct SettingsScreen: View {
         ScreenPages {
             Text("Настройки").font(EekrType.brand(23, .title))
             accounts
-            if linking { ConnectCard(store: store) }
+            if store.account == nil && linking { ConnectCard(store: store) }
             appearance
             system
             links
@@ -245,11 +247,13 @@ struct SettingsScreen: View {
             ForEach(store.accounts.filter { $0.id != store.account?.id }) { account in
                 Button(account.name) { store.choose(account.id); Task { await store.refresh() } }.buttonStyle(EekrButtonStyle())
             }
-            Button(linking ? "Свернуть вход" : "Подключить аккаунт") { linking.toggle() }.buttonStyle(EekrButtonStyle())
-            HStack {
-                Button("Демо") { store.choose("demo"); store.route = "home" }
-                Button("Ручной режим") { store.choose("manual"); store.route = "schedule" }
-            }.buttonStyle(EekrButtonStyle())
+            if store.account == nil {
+                Button(linking ? "Свернуть вход" : "Подключить аккаунт") { linking.toggle() }.buttonStyle(EekrButtonStyle())
+                HStack {
+                    Button("Демо") { store.choose("demo"); store.route = "home" }
+                    Button("Ручной режим") { store.choose("manual"); store.route = "schedule" }
+                }.buttonStyle(EekrButtonStyle())
+            }
         }
     }
     private var appearance: some View {

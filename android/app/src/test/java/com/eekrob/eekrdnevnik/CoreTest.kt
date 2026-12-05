@@ -102,6 +102,38 @@ class CoreTest {
             assertEquals(data, (0 until pageCount(size, capacity)).flatMap { pageOf(data, it, capacity) })
         }
     }
+    @Test fun builtInLoginAndManualFallbackUseTheSameClient() {
+        val automatic = OAuth.authorizationUrl(state = "nonce")!!
+        val manual = OAuth.authorizationUrl()!!
+        assertTrue(automatic.contains("client_id=${OAuth.CLIENT_ID}"))
+        assertTrue(manual.contains("client_id=${OAuth.CLIENT_ID}"))
+        assertTrue(automatic.contains("redirect_uri=eekrdnevnik%3A%2F%2Foauth%2Fcallback"))
+        assertTrue(automatic.endsWith("state=nonce"))
+        assertFalse(manual.contains("redirect_uri"))
+        assertNull(OAuth.authorizationUrl("x&y"))
+    }
+
+    @Test fun homeworkDownloadRejectsPlaceholdersAndRestoresExtension() {
+        val file = Attachment("Рабочий лист", "https://files.dnevnik.ru/download/5", fileType = "Pdf")
+        assertEquals("Рабочий лист.pdf", homeworkDownloadName(file, null, null, null))
+        assertEquals("ДЗ+1.pdf", homeworkDownloadName(file, "attachment; filename*=UTF-8''%D0%94%D0%97%2B1.pdf", null, null))
+        assertFalse(isHomeworkPayload(byteArrayOf(), file, null))
+        assertFalse(isHomeworkPayload(file.name.toByteArray(), file, "application/octet-stream"))
+        assertFalse(isHomeworkPayload("<html>404</html>".toByteArray(), file, null))
+        assertTrue(isHomeworkPayload("%PDF-1.6".toByteArray(), file, "application/pdf"))
+    }
+
+    @Test fun realAccountSnapshotDropsDemoRowsAndKeepsRealMarks() {
+        val demo = Grade("demo-5", "Информатика", "5", date)
+        val real = Grade("32", "Русский", "4", date)
+        val snapshot = Snapshot(weeks = mapOf(date to Week("demo", lessons(), 0)),
+            grades = listOf(demo, real), done = setOf("demo-task", "20"))
+        val clean = snapshot.withoutDemoData()
+        assertTrue(clean.weeks.isEmpty())
+        assertEquals(listOf(real), clean.grades)
+        assertEquals(setOf("20"), clean.done)
+    }
+
     @Test fun oauthValidatesCallback() {
         assertEquals("abcde1234", OAuth.token("https://example.invalid/#access_token=abcde1234"))
         assertEquals("abcde1234", OAuth.token("eekrdnevnik://oauth/callback#access_token=abcde1234&state=nonce", "nonce"))

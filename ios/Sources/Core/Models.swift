@@ -47,6 +47,7 @@ struct Attachment: Codable, Sendable {
     var id: String? = nil
     var browserUrl: String? = nil
     var browserOnly: Bool? = nil
+    var fileType: String? = nil
     var downloadAvailable: Bool { browserOnly != true }
 }
 struct Homework: Codable, Identifiable, Sendable {
@@ -149,6 +150,23 @@ struct Snapshot: Codable, Sendable {
     var study: StudyWorkspace?
     var lessons: [Lesson] { weeks.values.flatMap(\.rows).sorted(by: lessonOrder) }
     var tasks: [Homework] { (homework + localTasks).sorted { $0.date < $1.date } }
+
+    func withoutDemoData() -> Snapshot {
+        var clean = self
+        clean.weeks = weeks.filter { $0.value.source != "demo" }.mapValues { week in
+            var result = week
+            result.rows.removeAll { $0.id.hasPrefix("demo-") }
+            return result
+        }
+        clean.grades.removeAll { $0.id.hasPrefix("demo-") }
+        clean.homework.removeAll { $0.id.hasPrefix("demo-") }
+        clean.changes.removeAll { $0.before?.id.hasPrefix("demo-") == true || $0.after?.id.hasPrefix("demo-") == true }
+        clean.notes = notes.filter { !$0.key.hasPrefix("demo-") }
+        clean.done = done.filter { !$0.hasPrefix("demo-") }
+        if let checks = study?.checklists { clean.study?.checklists = checks.filter { !$0.key.hasPrefix("demo-") } }
+        return clean
+    }
+
 }
 struct Preferences: Codable, Sendable {
     var theme = "System"
@@ -316,13 +334,27 @@ func pageOf<T>(_ list: [T], _ page: Int, _ capacity: Int) -> [T] {
     return Array(list.dropFirst(offset).prefix(capacity))
 }
 enum OAuth {
+    static let clientID = "b8006d75-70a9-4291-885c-13d8511bb2ae"
+    static let callback = "eekrdnevnik://oauth/callback"
+
+    static func authorizationURL(client: String = clientID, state: String? = nil) -> URL? {
+        let client = client.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard client.range(of: "^[A-Za-z0-9._-]{6,128}$", options: .regularExpression) != nil else { return nil }
+        var url = URLComponents(string: "https://login.dnevnik.ru/oauth2")
+        var items = [URLQueryItem(name: "response_type", value: "token"), URLQueryItem(name: "client_id", value: client),
+                     URLQueryItem(name: "scope", value: "CommonInfo,EducationalInfo")]
+        if let state { items += [URLQueryItem(name: "redirect_uri", value: callback), URLQueryItem(name: "state", value: state)] }
+        url?.queryItems = items
+        return url?.url
+    }
+
     static func token(_ input: String, expectedState: String? = nil) -> String? {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate: String
         if value.contains("://") {
             guard let url = URLComponents(string: value) else { return nil }
             if expectedState != nil {
-                guard url.scheme == "eekrdnevnik", url.host == "oauth", url.path == "/callback" else { return nil }
+                guard url.scheme == "eekrdnevnik", url.host == "oauth", url.path == "/callback", url.user == nil, url.password == nil, url.port == nil else { return nil }
             }
             var items = url.queryItems ?? []
             if let fragment = url.percentEncodedFragment, let extra = URLComponents(string: "https://example.invalid/?" + fragment)?.queryItems {

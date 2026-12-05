@@ -26,7 +26,12 @@ enum StudyFiles {
         guard attributes.isRegularFile == true, let size = attributes.fileSize, Int64(size) <= limit else { throw StudyFileError.invalidFile }
         let forbidden = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
         let cleaned = name.components(separatedBy: forbidden).joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)
-        let filename = cleaned.isEmpty || cleaned == "." || cleaned == ".." ? "Вложение" : String(cleaned.prefix(150))
+        let safe = cleaned.isEmpty || cleaned == "." || cleaned == ".." ? "Вложение" : cleaned
+        let originalExtension = (safe as NSString).pathExtension
+        let ext = (1...12).contains(originalExtension.count) ? "." + originalExtension : ""
+        var stem = ext.isEmpty ? safe : (safe as NSString).deletingPathExtension
+        while (stem + ext).utf8.count > 240 { stem.removeLast() }
+        let filename = stem + ext
         let dir = try folder(owner).appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         do {
@@ -47,10 +52,16 @@ enum StudyFiles {
         defer { session.finishTasksAndInvalidate() }
         let (temporary, response) = try await session.download(from: url)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { throw StudyFileError.unavailable }
-        guard http.mimeType?.lowercased() != "text/html" else { throw StudyFileError.loginPage }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw StudyFileError.unavailable }
+        let file = try FileHandle(forReadingFrom: temporary)
+        defer { try? file.close() }
+        let prefix = try file.read(upToCount: 4096) ?? Data()
+        guard isHomeworkPayload(prefix, attachment: attachment, contentType: http.mimeType) else { throw StudyFileError.invalidResponse }
+        let mimeExtension = http.mimeType.flatMap { UTType(mimeType: $0)?.preferredFilenameExtension }
+        let filename = homeworkDownloadName(attachment, disposition: http.value(forHTTPHeaderField: "Content-Disposition"),
+                                            mimeExtension: mimeExtension, responseURL: http.url)
         try Task.checkCancellation()
-        return try save(temporary, name: attachment.name, owner: owner)
+        return try save(temporary, name: filename, owner: owner)
     }
 }
 private final class StudyFileDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
@@ -79,14 +90,14 @@ private final class StudyFileDelegate: NSObject, URLSessionDownloadDelegate, @un
         completionHandler(request)
     }
 }
-enum StudyFileError: LocalizedError {
-    case invalidFile, invalidLink, unavailable, loginPage
+enum StudyFileError: LocalizedError, Equatable {
+    case invalidFile, invalidLink, unavailable, invalidResponse
     var errorDescription: String? {
         switch self {
         case .invalidFile: "Поддерживаются обычные файлы до 100 МБ"
         case .invalidLink: "Некорректная ссылка"
         case .unavailable: "Файл недоступен для скачивания"
-        case .loginPage: "Сервер вернул страницу вместо файла. Открой вложение в браузере."
+        case .invalidResponse: "Сервер не вернул содержимое файла"
         }
     }
 }
@@ -113,7 +124,7 @@ enum StudyFileError: LocalizedError {
         transfers.first { $0.owner == owner && $0.file.url == file.url }
     }
 
-    func start(_ file: Attachment, owner: String) {
+    func start(_ file: Attachment, owner: String, refresh: (() async throws -> Attachment?)? = nil) {
         if let old = transfer(file, owner) {
             if jobs[old.id] != nil { return }
             if case let .saved(url) = old.state, FileManager.default.fileExists(atPath: url.path) { return }
@@ -124,11 +135,17 @@ enum StudyFileError: LocalizedError {
         jobs[id] = Task {
             defer { jobs[id] = nil }
             do {
-                let url = try await StudyFiles.download(file, owner: owner) { [weak self] fraction in
+                let progress: @Sendable (Double?) -> Void = { [weak self] fraction in
                     Task { @MainActor in
                         guard let self, self.jobs[id] != nil else { return }
                         self.update(id, .running(fraction))
                     }
+                }
+                let url: URL
+                do { url = try await StudyFiles.download(file, owner: owner, progress: progress) }
+                catch let failure as StudyFileError where failure == .unavailable || failure == .invalidResponse {
+                    guard let fresh = try await refresh?(), fresh.downloadAvailable else { throw failure }
+                    url = try await StudyFiles.download(fresh, owner: owner, progress: progress)
                 }
                 update(id, .saved(url))
             } catch {
@@ -155,7 +172,10 @@ struct StudyAttachmentRow: View {
     let owner: String
     @ObservedObject var downloads: StudyDownloads
     var showsBrowser = true
+    var refresh: (() async throws -> Attachment?)? = nil
+    @Environment(\.openURL) private var openURL
     @State private var preview: URL?
+    @State private var opening = false
     @Environment(\.eekr) private var palette
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -178,15 +198,24 @@ struct StudyAttachmentRow: View {
                     downloadButton("Скачать")
                 }
             } else if file.downloadAvailable { downloadButton("Скачать") }
-            if showsBrowser, let url = URL(string: file.browserUrl ?? file.url), url.scheme == "https" {
-                Link("Открыть в браузере", destination: url).buttonStyle(EekrButtonStyle())
+            if showsBrowser {
+                Button("Открыть в браузере") {
+                    opening = true
+                    Task {
+                        defer { opening = false }
+                        let fresh = (try? await refresh?()) ?? file
+                        let link = fresh.downloadAvailable ? fresh.url : fresh.browserUrl ?? fresh.url
+                        if let url = URL(string: link), url.scheme == "https", url.host != nil,
+                           url.user == nil, url.password == nil { openURL(url) }
+                    }
+                }.buttonStyle(EekrButtonStyle()).disabled(opening)
             }
         }
         .quickLookPreview($preview)
     }
 
     private func downloadButton(_ title: String) -> some View {
-        Button(title) { downloads.start(file, owner: owner) }.buttonStyle(EekrButtonStyle())
+        Button(title) { downloads.start(file, owner: owner, refresh: refresh) }.buttonStyle(EekrButtonStyle())
     }
 }
 

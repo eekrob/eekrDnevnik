@@ -337,16 +337,22 @@ actor DnevnikClient {
         let missing = tasks.filter(\.hasUnresolvedFiles).map(\.id).filter { Int64($0) != nil }
         for offset in stride(from: 0, to: missing.count, by: 25) {
             let ids = missing.dropFirst(offset).prefix(25)
-            let query = ids.map { "homeworkId=\($0)" }.joined(separator: "&")
             do {
-                guard let response = try await optional("Вложения заданий", "users/me/school/homeworks?\(query)", token) else { break }
-                let extra = try parseHomework(response).filter { ids.contains($0.id) }
+                guard let extra = try await homeworkByIDs(Array(ids), token) else { break }
                 tasks = mergeHomework(tasks, extra) ?? tasks
             } catch let failure as ApiFailure where failure.status != 401 {
                 break
             }
         }
         return tasks
+    }
+
+    func homeworkByIDs(_ ids: [String], _ token: String) async throws -> [Homework]? {
+        let known = ids.filter { Int64($0) != nil }
+        guard !known.isEmpty else { return nil }
+        let query = known.map { "homeworkId=\($0)" }.joined(separator: "&")
+        guard let response = try await optional("Вложения заданий", "users/me/school/homeworks?\(query)", token) else { return nil }
+        return try parseHomework(response).filter { known.contains($0.id) }
     }
 
     private func parseHomework(_ response: Any) throws -> [Homework] {
@@ -469,7 +475,8 @@ func normalizeHomework(_ raw: Record, _ pack: Record) -> Homework {
         let name = file.text("name")
         let id = file.identifier
         return Attachment(name: name.isEmpty ? "Вложение" : name, url: url,
-                          id: id.isEmpty ? nil : id, browserUrl: page, browserOnly: direct == nil ? true : nil)
+                          id: id.isEmpty ? nil : id, browserUrl: page, browserOnly: direct == nil ? true : nil,
+                          fileType: homeworkExtension(file.text("type")))
     }
     return Homework(id: raw.identifier.isEmpty ? String(generated, radix: 16) : raw.identifier,
                     subject: subject, text: content.isEmpty ? "Описание отсутствует" : content,
@@ -501,6 +508,7 @@ private func mergeAttachments(_ files: [Attachment]) -> [Attachment] {
             var preferred = old.downloadAvailable || !file.downloadAvailable ? old : file
             preferred.id = preferred.id ?? old.id ?? file.id
             preferred.browserUrl = preferred.browserUrl ?? old.browserUrl ?? file.browserUrl
+            preferred.fileType = preferred.fileType ?? old.fileType ?? file.fileType
             result[index] = preferred
         } else { result.append(file) }
     }

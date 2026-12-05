@@ -19,6 +19,7 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.*
 import java.io.File
 import java.io.InputStream
+import java.io.PushbackInputStream
 import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
@@ -35,10 +36,15 @@ object StudyFiles {
         .filterNot { it.name.startsWith(".") }.sortedBy { it.name.lowercase() }
 
     private suspend fun save(context: Context, owner: String, name: String, stream: InputStream, size: Long = -1, progress: (Float) -> Unit = {}): File {
-        val clean = name.map { if (it in "/\\:" || it.isISOControl()) '_' else it }.joinToString("").trim().take(150)
+        val clean = name.map { if (it in "/\\:" || it.isISOControl()) '_' else it }.joinToString("").trim()
+        val safe = clean.takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Вложение"
+        val extension = safe.substringAfterLast('.', "").takeIf { it.length in 1..8 && it.all(Char::isLetterOrDigit) }
+            ?.let { ".$it" }.orEmpty()
+        var stem = safe.dropLast(extension.length)
+        while ((stem + extension).toByteArray().size > 240) stem = stem.dropLast(Character.charCount(Character.codePointBefore(stem, stem.length)))
         val dir = File(folder(context, owner), UUID.randomUUID().toString())
         check(dir.mkdirs()) { "Не удалось создать папку" }
-        val target = File(dir, clean.takeUnless { it.isBlank() || it == "." || it == ".." } ?: "Вложение")
+        val target = File(dir, stem + extension)
         val temporary = File(dir, ".partial")
         try {
             temporary.outputStream().use { output ->
@@ -80,10 +86,25 @@ object StudyFiles {
                     val location = connection.getHeaderField("Location") ?: error("Файл недоступен")
                     url = URL(url, location)
                 } else {
-                    check(status in 200..299) { "Файл недоступен для скачивания" }
-                    check(connection.contentType?.substringBefore(';')?.trim()?.lowercase() != "text/html") { "Вместо файла получена веб-страница" }
+                    if (status != 200) throw InvalidHomeworkDownload("Файл недоступен для скачивания")
+                    val contentType = connection.contentType?.substringBefore(';')?.trim()?.lowercase()
                     check(connection.contentLengthLong <= LIMIT) { "Файл больше 100 МБ" }
-                    return@withContext connection.inputStream.use { save(context, owner, attachment.name, it, connection.contentLengthLong, progress) }
+                    val name = homeworkDownloadName(attachment, connection.getHeaderField("Content-Disposition"),
+                        contentType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }, url.path)
+                    return@withContext PushbackInputStream(connection.inputStream, 4096).use { stream ->
+                        val buffer = ByteArray(4096)
+                        var count = 0
+                        while (count < buffer.size) {
+                            val read = stream.read(buffer, count, buffer.size - count)
+                            if (read <= 0) break
+                            count += read
+                        }
+                        if (!isHomeworkPayload(buffer.copyOf(count), attachment, contentType)) {
+                            throw InvalidHomeworkDownload("Сервер не вернул содержимое файла")
+                        }
+                        stream.unread(buffer, 0, count)
+                        save(context, owner, name, stream, connection.contentLengthLong, progress)
+                    }
                 }
             } finally { connection.disconnect() }
         }
@@ -107,12 +128,14 @@ object StudyFiles {
     }.getOrDefault(false)
 }
 
+private class InvalidHomeworkDownload(message: String) : Exception(message)
+
 class StudyDownloads(private val context: Context) {
     data class Transfer(val owner: String, val attachment: Attachment, val state: Status)
     sealed interface Status {
         data class Running(val progress: Float? = null) : Status
         data class Saved(val file: File) : Status
-        data object Failed : Status
+        data class Failed(val message: String) : Status
         data object Cancelled : Status
     }
 
@@ -121,7 +144,7 @@ class StudyDownloads(private val context: Context) {
     private val values = kotlinx.coroutines.flow.MutableStateFlow<List<Transfer>>(emptyList())
     val transfers: kotlinx.coroutines.flow.StateFlow<List<Transfer>> = values
 
-    fun start(owner: String, attachment: Attachment) {
+    fun start(owner: String, attachment: Attachment, refresh: (suspend () -> Attachment?)? = null) {
         val key = owner to attachment.url
         if (jobs[key]?.isActive == true) return
         fun update(status: Status) {
@@ -134,15 +157,20 @@ class StudyDownloads(private val context: Context) {
         update(Status.Running())
         jobs[key] = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val file = StudyFiles.download(context, owner, attachment) { fraction ->
+                val report: (Float) -> Unit = { fraction ->
                     scope.launch { if (jobs[key]?.isActive == true && values.value.any { it.owner to it.attachment.url == key && it.state is Status.Running }) update(Status.Running(fraction)) }
+                }
+                val file = try { StudyFiles.download(context, owner, attachment, report) }
+                catch (e: InvalidHomeworkDownload) {
+                    val fresh = refresh?.invoke()?.takeIf(Attachment::downloadAvailable) ?: throw e
+                    StudyFiles.download(context, owner, fresh, report)
                 }
                 update(Status.Saved(file))
             } catch (e: CancellationException) {
                 update(Status.Cancelled)
                 throw e
-            } catch (_: Exception) {
-                update(Status.Failed)
+            } catch (e: Exception) {
+                update(Status.Failed((e as? InvalidHomeworkDownload)?.message ?: "Не удалось скачать файл"))
             } finally { jobs.remove(key) }
         }
         jobs[key]?.start()
@@ -158,8 +186,11 @@ class StudyDownloads(private val context: Context) {
     }
 }
 
-@Composable fun StudyAttachmentRow(file: Attachment, owner: String, downloads: StudyDownloads, browser: Boolean = true) {
+@Composable fun StudyAttachmentRow(file: Attachment, owner: String, downloads: StudyDownloads, browser: Boolean = true,
+                                   refresh: (suspend () -> Attachment?)? = null) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var opening by remember(file.url, owner) { mutableStateOf(false) }
     val transfers by downloads.transfers.collectAsState()
     val current = transfers.firstOrNull { it.owner == owner && it.attachment.url == file.url }?.state
     var preview by remember(file.url, owner) { mutableStateOf<File?>(null) }
@@ -176,16 +207,28 @@ class StudyDownloads(private val context: Context) {
             if (current.file.isFile) {
                 EekrButton("Открыть файл") { preview = current.file }
                 EekrButton("Поделиться") { if (!StudyFiles.open(context, current.file, true)) message = "Не удалось поделиться файлом" }
-            } else EekrButton("Скачать") { downloads.start(owner, file) }
+            } else EekrButton("Скачать") { downloads.start(owner, file, refresh) }
         }
         else -> {
-            if (current is StudyDownloads.Status.Failed) Caption("Не удалось скачать файл", Eekr.current.error)
-            EekrButton(if (current == null) "Скачать" else "Повторить") { downloads.start(owner, file) }
+            if (current is StudyDownloads.Status.Failed) Caption(current.message, Eekr.current.error)
+            EekrButton(if (current == null) "Скачать" else "Повторить") { downloads.start(owner, file, refresh) }
         }
     }
-    if (browser) EekrButton("Открыть в браузере") {
-        val uri = Uri.parse(file.browserUrl ?: file.url)
-        if (uri.scheme == "https") runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+    if (browser) EekrButton("Открыть в браузере", enabled = !opening) {
+        opening = true
+        scope.launch {
+            try {
+                val fresh = try { refresh?.invoke() ?: file }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { file }
+                val uri = Uri.parse(if (fresh.downloadAvailable) fresh.url else fresh.browserUrl ?: fresh.url)
+                if (uri.scheme == "https" && uri.host != null && uri.userInfo == null) {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { message = "Не удалось открыть браузер" }
+            finally { opening = false }
+        }
     }
     if (message.isNotBlank()) Caption(message, Eekr.current.error)
     preview?.let { StudyFilePreview(it) { preview = null } }

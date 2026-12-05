@@ -132,7 +132,11 @@ import java.time.LocalDate
                     Text(row.text)
                     if (row.priority > 0) Caption("Приоритет", Eekr.current.warning)
                     Caption(row.date.ifBlank { "Без срока" } + if (row.id.startsWith("local-")) " · Личное" else "")
-                    row.attachments.forEach { file -> key(owner, file.url) { StudyAttachmentRow(file, owner, store.downloads) } }
+                    row.attachments.forEach { file ->
+                        key(owner, file.url) {
+                            StudyAttachmentRow(file, owner, store.downloads) { store.reloadAttachment(row.id, file, owner) }
+                        }
+                    }
                     if (row.hasUnresolvedFiles && row.attachments.none { !it.downloadAvailable }) {
                         Caption("Дневник.ру пока не предоставил ссылку на вложение", Eekr.current.warning)
                         EekrButton("Обновить вложения", enabled = !state.busy) { scope.launch { store.refresh(force = true) } }

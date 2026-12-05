@@ -17,7 +17,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = providers.environmentVariable("EEKR_VERSION_CODE").orNull?.toInt() ?: 1
-        versionName = providers.environmentVariable("EEKR_VERSION").orNull ?: "0.1.2"
+        versionName = providers.environmentVariable("EEKR_VERSION").orNull ?: "0.1.6"
     }
     signingConfigs {
         if (!releaseKey.isNullOrBlank()) {

@@ -337,17 +337,23 @@ class DnevnikApi(
         var tasks = mergeHomework(primary, supplemental) ?: return null
         val missing = tasks.filter(Homework::hasUnresolvedFiles).map(Homework::id).filter { it.toLongOrNull() != null }
         for (batch in missing.chunked(25)) {
-            val query = batch.joinToString("&") { "homeworkId=$it" }
             val extra = try {
-                optional("Вложения заданий", "users/me/school/homeworks?$query", token)?.let(::parseHomework)
+                homeworkByIds(batch, token)
             } catch (e: ApiFailure) {
                 if (e.status == 401) throw e
                 break
             } ?: break
-            val known = extra.filter { it.id in batch }
-            tasks = mergeHomework(tasks, known).orEmpty()
+            tasks = mergeHomework(tasks, extra).orEmpty()
         }
         return tasks
+    }
+
+    suspend fun homeworkByIds(ids: List<String>, token: String): List<Homework>? {
+        val known = ids.filter { it.toLongOrNull() != null }
+        if (known.isEmpty()) return null
+        val query = known.joinToString("&") { "homeworkId=$it" }
+        return optional("Вложения заданий", "users/me/school/homeworks?$query", token)
+            ?.let(::parseHomework)?.filter { it.id in known }
     }
 
     private fun parseHomework(reply: Any): List<Homework> {
@@ -503,7 +509,7 @@ internal fun normalizeHomework(row: JSONObject, pack: JSONObject): Homework {
         val page = attachmentUrl(file.text("pageUrl"))
         val url = direct ?: page ?: return@mapNotNull null
         Attachment(file.text("name").ifBlank { "Вложение" }, url,
-            file.id().ifBlank { null }, page, direct != null)
+            file.id().ifBlank { null }, page, direct != null, file.text("type").ifBlank { null })
     }
     return Homework(id, subject?.text("name") ?: lesson?.optJSONObject("subject")?.text("name") ?: "Домашнее задание",
         text, date, mergeAttachments(files), if (row.optBoolean("isImportant")) 1 else 0, fileIds)
@@ -539,7 +545,8 @@ private fun mergeAttachments(files: List<Attachment>): List<Attachment> {
             val old = result[index]
             val preferred = if (old.downloadAvailable || !file.downloadAvailable) old else file
             result[index] = preferred.copy(id = preferred.id ?: old.id ?: file.id,
-                browserUrl = preferred.browserUrl ?: old.browserUrl ?: file.browserUrl)
+                browserUrl = preferred.browserUrl ?: old.browserUrl ?: file.browserUrl,
+                fileType = preferred.fileType ?: old.fileType ?: file.fileType)
         }
     }
     return result

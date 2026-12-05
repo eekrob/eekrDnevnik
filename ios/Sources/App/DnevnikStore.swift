@@ -62,20 +62,21 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         defaults.set(mode, forKey: "active.mode")
         if demo { data = sample(prefs.clock.day(Date()), prefs.clock) }
         else if let key = account?.cacheKey ?? (manual ? "manual" : nil) {
-            data = (try? database?.get("snapshot-" + key)) ?? Snapshot()
+            let cached: Snapshot = (try? database?.get("snapshot-" + key)) ?? Snapshot()
+            data = account == nil ? cached : cached.withoutDemoData()
         } else { data = Snapshot() }
         if account?.groupId.isEmpty == true { status = "Дневник.ру не вернул доступную учебную группу" }
     }
 
-    func connect(_ token: String) async {
-        guard !busy, let database else { return }
+    @discardableResult func connect(_ token: String) async -> Bool {
+        guard !busy, let database else { return false }
         busy = true
         status = ""
         let id = generation
         defer { if generation == id { busy = false } }
         do {
             var discovered = try await api.account(token)
-            guard generation == id else { return }
+            guard generation == id else { return false }
             if let previous = accounts.first(where: { $0.id == discovered.id }),
                let group = discovered.groups.first(where: { $0.id == previous.groupId }) {
                 discovered.groupId = group.id
@@ -87,7 +88,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             accounts = updated
             choose(discovered.id)
             await refresh(force: true)
+            return true
         } catch is CancellationError {} catch { await report(error, generation: id) }
+        return false
     }
 
     func select(group id: String, school: String? = nil) {
@@ -260,6 +263,15 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             }
         }
         return topic
+    }
+
+    func reloadAttachment(_ task: String, _ file: Attachment, owner: String) async throws -> Attachment? {
+        guard let account, account.id == owner, let token = Keychain.token(owner) else { return nil }
+        let id = generation
+        let rows = try await api.homeworkByIDs([task], token)
+        guard generation == id else { throw CancellationError() }
+        let files = rows?.first?.attachments ?? []
+        return files.first { file.id != nil ? $0.id == file.id : $0.url == file.url || $0.name == file.name }
     }
 
     func loadPeriods() async throws {

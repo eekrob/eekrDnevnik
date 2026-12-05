@@ -39,7 +39,7 @@ import kotlin.math.ceil
 )
 @Serializable data class Attachment(
     val name: String, val url: String, val id: String? = null,
-    val browserUrl: String? = null, val downloadAvailable: Boolean = true
+    val browserUrl: String? = null, val downloadAvailable: Boolean = true, val fileType: String? = null
 )
 @Serializable data class Homework(
     val id: String, val subject: String, val text: String, val date: String,
@@ -83,6 +83,19 @@ import kotlin.math.ceil
 ) {
     val lessons get() = weeks.values.flatMap(Week::rows).sortedWith(lessonOrder)
     val tasks get() = (homework + localTasks).sortedBy(Homework::date)
+
+    fun withoutDemoData(): Snapshot = copy(
+        weeks = weeks.filterValues { it.source != "demo" }.mapValues { (_, week) ->
+            week.copy(rows = week.rows.filterNot { it.id.startsWith("demo-") })
+        },
+        grades = grades.filterNot { it.id.startsWith("demo-") },
+        homework = homework.filterNot { it.id.startsWith("demo-") },
+        changes = changes.filterNot { it.before?.id?.startsWith("demo-") == true || it.after?.id?.startsWith("demo-") == true },
+        notes = notes.filterKeys { !it.startsWith("demo-") },
+        done = done.filterNot { it.startsWith("demo-") }.toSet(),
+        study = study.copy(checklists = study.checklists.filterKeys { !it.startsWith("demo-") })
+    )
+
 }
 @Serializable data class Preferences(
     val theme: String = "System", val zone: String = "", val pairs: Boolean = true,
@@ -217,17 +230,32 @@ fun minutesUntil(now: Instant, target: Instant?): Long? =
     target?.let { ceil((it.epochSecond - now.epochSecond).coerceAtLeast(0) / 60.0).toLong() }
 
 object OAuth {
+    const val CLIENT_ID = "b8006d75-70a9-4291-885c-13d8511bb2ae"
+    const val CALLBACK = "eekrdnevnik://oauth/callback"
+
+    fun authorizationUrl(clientId: String = CLIENT_ID, state: String? = null): String? {
+        val client = clientId.trim().takeIf { it.matches(Regex("[A-Za-z0-9._-]{6,128}")) } ?: return null
+        val params = linkedMapOf("response_type" to "token", "client_id" to client, "scope" to "CommonInfo,EducationalInfo")
+        if (state != null) {
+            params["redirect_uri"] = CALLBACK
+            params["state"] = state
+        }
+        return "https://login.dnevnik.ru/oauth2?" + params.entries.joinToString("&") { (key, value) ->
+            "$key=${java.net.URLEncoder.encode(value, StandardCharsets.UTF_8.name())}"
+        }
+    }
+
     private fun params(raw: String?): Map<String, List<String>> = raw.orEmpty().split("&")
         .mapNotNull {
             val (k, v) = (it.split("=", limit = 2) + "").take(2)
             if (k.isBlank()) null else k to URLDecoder.decode(v.replace("+", "%2B"), StandardCharsets.UTF_8.name())
         }.groupBy({ it.first }, { it.second })
 
-    fun token(input: String, expectedState: String? = null, redirectHost: String = "oauth"): String? = runCatching {
+    fun token(input: String, expectedState: String? = null): String? = runCatching {
         val source = input.trim()
         val candidate = if (source.contains("://")) {
             val url = URI(source)
-            if (expectedState != null && (url.scheme != "eekrdnevnik" || url.host != redirectHost || url.path != "/callback")) return null
+            if (expectedState != null && (url.scheme != "eekrdnevnik" || url.host != "oauth" || url.path != "/callback" || url.userInfo != null || url.port != -1)) return null
             val query = params(url.rawQuery)
             val fragment = params(url.rawFragment)
             fun entries(key: String) = query[key].orEmpty() + fragment[key].orEmpty()

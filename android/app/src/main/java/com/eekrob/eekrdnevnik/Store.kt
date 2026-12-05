@@ -149,7 +149,7 @@ class DnevnikStore(private val context: Context) {
         val data = when {
             demo -> sample(LocalDate.now(mutable.value.prefs.zoneId()))
             manual -> decode(db.snapshot("manual")?.json) ?: Snapshot()
-            account != null -> decode(db.snapshot(account.cacheKey)?.json) ?: Snapshot()
+            account != null -> decode<Snapshot>(db.snapshot(account.cacheKey)?.json)?.withoutDemoData() ?: Snapshot()
             else -> Snapshot()
         }
         mutable.value = mutable.value.copy(ready = true, account = account, accounts = accounts, demo = demo, manual = manual,
@@ -166,7 +166,7 @@ class DnevnikStore(private val context: Context) {
         DnevnikWidget().updateAllSafely(context)
     }
 
-    suspend fun connect(token: String) = lock.withLock {
+    suspend fun connect(token: String): Boolean = lock.withLock {
         mutable.value = mutable.value.copy(busy = true, status = "")
         try {
             val previous = mutable.value.accounts
@@ -184,9 +184,10 @@ class DnevnikStore(private val context: Context) {
             prefsFile.edit().putString("active", account.id).apply()
             restoreLocked(account.id)
             DnevnikWidget().updateAllSafely(context)
+            true
         } catch (e: CancellationException) { throw e }
-        catch (e: ApiFailure) { fail(e) }
-        catch (_: Exception) { mutable.value = mutable.value.copy(status = "Не удалось сохранить подключение", busy = false) }
+        catch (e: ApiFailure) { fail(e); false }
+        catch (_: Exception) { mutable.value = mutable.value.copy(status = "Не удалось сохранить подключение", busy = false); false }
         finally { mutable.value = mutable.value.copy(busy = false) }
     }
 
@@ -386,6 +387,16 @@ class DnevnikStore(private val context: Context) {
                 week.rows.map { if (it.id == lesson.id) it.copy(topic = topic) else it })))
         }
         return topic
+    }
+
+    suspend fun reloadAttachment(task: String, file: Attachment, owner: String): Attachment? {
+        val account = mutable.value.account?.takeIf { it.id == owner } ?: return null
+        val token = runInterruptible(Dispatchers.IO) { vault.get(owner) } ?: return null
+        val rows = api.homeworkByIds(listOf(task), token)
+        if (mutable.value.account?.cacheKey != account.cacheKey) throw CancellationException()
+        return rows?.firstOrNull()?.attachments?.firstOrNull {
+            if (file.id != null) it.id == file.id else it.url == file.url || it.name == file.name
+        }
     }
 
     suspend fun loadPeriods() {

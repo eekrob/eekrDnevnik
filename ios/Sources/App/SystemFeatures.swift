@@ -7,33 +7,58 @@ import UIKit
 import UserNotifications
 
 @MainActor final class LoginBrowser: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
+    @Published private(set) var message = ""
+    @Published private(set) var active = false
     private var session: ASWebAuthenticationSession?
+    private var state: String?
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         return scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow ?? scenes.first?.keyWindow ?? ASPresentationAnchor()
     }
-    func start(_ client: String, completion: @escaping @MainActor (String?) -> Void) -> Bool {
-        let trimmed = client.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.range(of: "^[A-Za-z0-9._-]{6,128}$", options: .regularExpression) != nil else { return false }
-        session?.cancel()
-        let state = UUID().uuidString
-        var url = URLComponents(string: "https://login.dnevnik.ru/oauth2")
-        url?.queryItems = [
-            URLQueryItem(name: "response_type", value: "token"), URLQueryItem(name: "client_id", value: trimmed),
-            URLQueryItem(name: "scope", value: "CommonInfo,EducationalInfo"),
-            URLQueryItem(name: "redirect_uri", value: "eekrdnevnik://oauth/callback"), URLQueryItem(name: "state", value: state)
-        ]
-        guard let target = url?.url else { return false }
-        let auth = ASWebAuthenticationSession(url: target, callbackURLScheme: "eekrdnevnik") { callback, _ in
-            let token = callback.flatMap { OAuth.token($0.absoluteString, expectedState: state) }
-            Task { @MainActor in completion(token) }
+
+    func start(_ client: String, store: DnevnikStore) {
+        guard !active, !store.busy else { return }
+        let nonce = UUID().uuidString
+        guard let url = OAuth.authorizationURL(client: client, state: nonce) else {
+            message = "Проверь Client ID"
+            return
+        }
+        message = ""
+        state = nonce
+        let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: "eekrdnevnik") { [weak self] callback, _ in
+            Task { @MainActor in
+                guard let self, self.state == nonce else { return }
+                self.finish(callback, store: store)
+            }
         }
         auth.presentationContextProvider = self
-        auth.prefersEphemeralWebBrowserSession = true
         session = auth
-        return auth.start()
+        active = auth.start()
+        if !active {
+            state = nil
+            session = nil
+            message = "Не удалось открыть вход. Попробуй ручной вход."
+        }
     }
+
+    func finish(_ url: URL?, store: DnevnikStore) {
+        guard let state else { return }
+        self.state = nil
+        session = nil
+        active = false
+        guard let url, let token = OAuth.token(url.absoluteString, expectedState: state) else {
+            message = "Вход прерван или Дневник.ру не вернул токен. Попробуй ещё раз или используй ручной вход."
+            return
+        }
+        Task { await submit(token, store: store) }
+    }
+
+    func submit(_ token: String, store: DnevnikStore) async {
+        message = ""
+        if await store.connect(token) { store.route = "home" }
+    }
+
 }
 
 @MainActor enum StudyNotifications {
