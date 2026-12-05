@@ -27,7 +27,7 @@ fun StudyWorkspaceDialog(state: AppState, close: () -> Unit) {
     val store = context.dnevnik
     val scope = rememberCoroutineScope()
     val data = state.data.study
-    val zone = state.prefs.zoneId()
+    val zone = state.zoneId()
     val tasks = state.data.tasks
     val today = LocalDate.now(zone).toString()
     val sections = listOf("План", "Блокнот", "Чек-листы", "Таймер", "Напоминания", "Цели", "Карточки")

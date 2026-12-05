@@ -9,10 +9,11 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.temporal.TemporalAdjusters
 import kotlin.math.ceil
 
-@Serializable data class Institution(val id: String, val name: String)
+@Serializable data class Institution(val id: String, val name: String, val offsetSeconds: Int? = null)
 @Serializable data class Group(val id: String, val name: String, val schoolId: String)
 @Serializable data class Account(
     val id: String, val person: String, val name: String, val groups: List<Group>,
@@ -85,7 +86,10 @@ import kotlin.math.ceil
     val compact: Boolean = false, val motion: Boolean = true, val haptics: Boolean = true,
     val dashboard: List<String> = listOf("live", "schedule", "changes", "grades", "homework")
 ) {
-    fun zoneId(): ZoneId = runCatching { ZoneId.of(zone) }.getOrDefault(ZoneId.systemDefault())
+    fun zoneId(schoolOffsetSeconds: Int? = null): ZoneId =
+        zone.takeIf(String::isNotBlank)?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            ?: schoolOffsetSeconds?.takeIf { it in -50_400..50_400 }?.let(ZoneOffset::ofTotalSeconds)
+            ?: ZoneId.systemDefault()
 }
 val lessonOrder = compareBy<Lesson>({ it.date }, { it.start.ifBlank { "99:99" } }, { it.number }, { it.id })
 fun monday(date: LocalDate): LocalDate = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
@@ -93,39 +97,54 @@ fun monday(date: LocalDate): LocalDate = date.with(TemporalAdjusters.previousOrS
 data class DayState(
     val current: Lesson?, val next: Lesson?, val nextDay: Lesson?, val active: List<Lesson>,
     val cancelled: Int, val target: Instant?, val progress: Float, val dayProgress: Float,
-    val state: String, val remaining: Int, val breakMinutes: Long?
-)
+    val state: String, val remaining: Int, val breakMinutes: Long?, val untimed: Lesson?
+) {
+    val focus get() = current ?: next ?: untimed
+    val upcoming get() = next ?: untimed ?: nextDay
+}
 
 fun dayState(rows: List<Lesson>, now: Instant, zone: ZoneId): DayState {
     val date = now.atZone(zone).toLocalDate().toString()
     val today = rows.filter { it.date == date }
     val active = today.filterNot(Lesson::cancelled).sortedWith(lessonOrder)
+    val starts = active.associateWith { it.startAt(zone) }
+    val ends = active.associateWith { lesson ->
+        val start = starts[lesson]
+        lesson.endAt(zone)?.takeIf { start == null || it.isAfter(start) }
+    }
     val current = active.firstOrNull { lesson ->
-        val start = lesson.startAt(zone)
-        val end = lesson.endAt(zone)
+        val start = starts[lesson]
+        val end = ends[lesson]
         start != null && end != null && now >= start && now < end
     }
-    val next = active.firstOrNull { it.startAt(zone)?.isAfter(now) == true }
+    val next = active.firstOrNull { starts[it]?.isAfter(now) == true }
+    val untimed = active.firstOrNull { lesson ->
+        val start = starts[lesson]
+        val end = ends[lesson]
+        (start == null || end == null) && (end == null || end.isAfter(now))
+    }
     val nextDay = rows.filter { it.date > date && !it.cancelled }.minWithOrNull(lessonOrder)
-    val end = active.mapNotNull { it.endAt(zone) }.maxOrNull()
-    val start = active.mapNotNull { it.startAt(zone) }.minOrNull()
-    val previous = active.mapNotNull { it.endAt(zone) }.filter { it <= now }.maxOrNull()
+    val end = ends.values.filterNotNull().maxOrNull()
+    val start = starts.values.filterNotNull().minOrNull()
+    val previous = ends.values.filterNotNull().filter { it <= now }.maxOrNull()
     val lastEnd = current?.endAt(zone) ?: previous
     val breakMinutes = if (lastEnd != null && next != null)
-        next.startAt(zone)?.let { ((it.epochSecond - lastEnd.epochSecond) / 60).coerceAtLeast(0) } else null
+        starts[next]?.let { ((it.epochSecond - lastEnd.epochSecond) / 60).coerceAtLeast(0) } else null
     val state = when {
         current != null -> "Идёт занятие"
         next != null && previous != null -> "Перемена"
         next != null -> "До начала занятий"
         today.isEmpty() -> "На сегодня занятий нет"
         active.isEmpty() -> "Все занятия отменены"
-        active.any { it.start.isBlank() || it.end.isBlank() } -> "Уточни время занятий"
+        untimed != null -> "Время сегодняшних занятий не указано"
         else -> "Учебный день закончился"
     }
+    val currentStart = current?.let { starts[it] }
+    val currentEnd = current?.let { ends[it] }
     return DayState(current, next, nextDay, active, today.size - active.size,
-        current?.endAt(zone) ?: next?.startAt(zone),
-        fraction(current?.startAt(zone), current?.endAt(zone), now), fraction(start, end, now),
-        state, active.count { it.endAt(zone)?.isAfter(now) ?: true }, breakMinutes)
+        currentEnd ?: next?.let { starts[it] },
+        fraction(currentStart, currentEnd, now), fraction(start, end, now),
+        state, active.count { ends[it]?.isAfter(now) ?: true }, breakMinutes, untimed)
 }
 
 private fun fraction(start: Instant?, end: Instant?, now: Instant): Float {

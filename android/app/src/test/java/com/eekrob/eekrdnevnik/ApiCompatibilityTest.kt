@@ -66,6 +66,42 @@ class ApiCompatibilityTest {
         assertEquals("", result.week.rows.single().start)
     }
 
+    @Test fun timedLessonUsesWeekdayBellsAndKeepsCachedTimesOnRefreshFailure() = runBlocking {
+        val start = java.time.LocalDate.parse("2026-11-30")
+        val account = Account("123", "", "College", emptyList(), emptyList(), "987", "789")
+        val bells = """{"Items":[
+            {"LessonNumber":1,"Start":"08:00","Finish":"09:20","DaysOfWeek":[]},
+            {"LessonNumber":1,"Start":"1900-01-01T10:05:00","Finish":"1900-01-01T11:25:00","DaysOfWeek":["Monday"]},
+            {"LessonNumber":1,"Start":"11:40","Finish":"13:00","DaysOfWeek":["Tuesday"]}
+        ]}"""
+        var timetableStatus = 200
+        val api = DnevnikApi(Transport { path, _ ->
+            when {
+                path.contains("/lessons/") -> ApiReply(200, """[
+                    {"id_str":"100","date":"2026-11-30T00:00:00","number":1,"subjectName":"Math"},
+                    {"id_str":"101","date":"2026-12-01T00:00:00","number":1,"subjectName":"Physics","hours":"12:00–13:20"}
+                ]""")
+                path.endsWith("/timetables") -> ApiReply(timetableStatus, bells)
+                path == "schools/987" -> ApiReply(200, """{"data":{"school":{"id_str":"987","timeZone":5.5}}}""")
+                else -> ApiReply(404, "")
+            }
+        }, retryDelay = {})
+        val result = api.schedule(account, start, "test")
+        val today = result.week.rows.first()
+        assertEquals("10:05", today.start)
+        assertEquals("11:25", today.end)
+        assertEquals("12:00", result.week.rows.last().start)
+        assertEquals(19_800, api.schoolOffset("987", "test"))
+
+        val zone = java.time.ZoneId.of("Asia/Omsk")
+        assertEquals(java.time.Instant.parse("2026-11-30T05:25:00Z"),
+            dayState(result.week.rows, java.time.Instant.parse("2026-11-30T04:30:00Z"), zone).target)
+
+        timetableStatus = 503
+        val refreshed = api.schedule(account, start, "test", result.bells, refreshBells = true)
+        assertEquals(result.week.rows, refreshed.week.rows)
+    }
+
     @Test fun attachmentReferencesAndInlineObjects() {
         val source = JSONObject("""{"id_str":"42","text":"Read","files":["100",101,{"id_str":"100"},{"name":"photo.jpg","downloadUrl":"https://example.com/photo.jpg"},"999"]}""")
         val pack = JSONObject("""{"files":[{"id_str":"100","name":"notes.pdf","downloadUrl":"https://example.com/notes.pdf"},{"id_str":"101","name":"exercise.docx","downloadUrl":"https://example.com/exercise.docx"}]}""")

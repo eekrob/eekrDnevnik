@@ -36,6 +36,47 @@ class CoreTest {
         assertEquals(15L, dayState(plan, Instant.parse("2026-09-07T05:30:00Z"), zone).breakMinutes ?: -1L)
         assertEquals("Перемена", dayState(plan, Instant.parse("2026-09-07T05:30:00Z"), zone).state)
     }
+    @Test fun untimedTodayStaysAheadOfTomorrow() {
+        val today = Lesson("today", date, 1, "Информатика")
+        val tomorrow = Lesson("tomorrow", "2026-09-08", 1, "Физика", "08:30", "09:50")
+        val now = Instant.parse("2026-09-07T04:30:00Z")
+        val unresolved = dayState(listOf(today, tomorrow), now, zone)
+        assertEquals(today, unresolved.focus)
+        assertEquals(today, unresolved.upcoming)
+        assertEquals("Время сегодняшних занятий не указано", unresolved.state)
+        assertNull(unresolved.target)
+
+        val timed = today.copy(start = "10:05", end = "11:25")
+        val ongoing = dayState(listOf(timed, tomorrow), now, zone)
+        assertEquals(timed, ongoing.current)
+        assertEquals(Instant.parse("2026-09-07T05:25:00Z"), ongoing.target)
+        val finished = dayState(listOf(timed.copy(start = "", end = "10:25"), tomorrow), now, zone)
+        assertNull(finished.focus)
+        assertEquals(tomorrow, finished.upcoming)
+
+        val missingEnd = today.copy(start = "10:45")
+        val before = dayState(listOf(missingEnd, tomorrow), now, zone)
+        assertEquals(missingEnd, before.next)
+        assertEquals(Instant.parse("2026-09-07T04:45:00Z"), before.target)
+        val after = dayState(listOf(missingEnd, tomorrow), Instant.parse("2026-09-07T04:45:00Z"), zone)
+        assertEquals(missingEnd, after.focus)
+        assertNull(after.target)
+    }
+
+    @Test fun schoolClockUsesSelectedSchoolAndKeepsExplicitOverride() {
+        val school = Institution("987", "Колледж", 6 * 3600)
+        val other = Institution("986", "Другое заведение", 3 * 3600)
+        val account = Account("123", "456", "College", emptyList(), listOf(other, school), school.id, "789")
+        val current = AppState(account = account)
+        val now = Instant.parse("2026-09-07T04:30:00Z")
+        val lesson = Lesson("today", date, 1, "Информатика", "10:05", "11:25")
+        assertEquals("+06:00", current.zoneId().id)
+        assertEquals(lesson, dayState(listOf(lesson), now, current.zoneId()).current)
+        val overridden = current.copy(prefs = Preferences(zone = "Europe/Moscow"))
+        assertEquals("Europe/Moscow", overridden.zoneId().id)
+        assertNull(dayState(listOf(lesson), now, overridden.zoneId()).current)
+    }
+
     @Test fun pageCoverage() {
         for (size in 0..16) for (capacity in 1..10) {
             val data = (0 until size).toList()

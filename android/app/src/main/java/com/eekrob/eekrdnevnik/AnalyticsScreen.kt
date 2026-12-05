@@ -22,7 +22,7 @@ fun AnalyticsDialog(state: AppState, close: () -> Unit) {
     var comparing by remember(key) { mutableStateOf("") }
     var busy by remember(key) { mutableStateOf(false) }
     var message by remember(key) { mutableStateOf("") }
-    val today = LocalDate.now(state.prefs.zoneId()).toString()
+    val today = LocalDate.now(state.zoneId()).toString()
     val period = periods.find { it.id == selected }
         ?: periods.lastOrNull { today in it.start..it.end }
         ?: periods.lastOrNull()

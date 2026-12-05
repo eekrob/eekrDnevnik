@@ -97,7 +97,7 @@ object Notifications {
 
     fun startLive(context: Context, state: AppState, homework: Boolean = false) {
         if (state.prefs.biometric) return
-        val current = dayState(state.data.lessons, Instant.now(), state.prefs.zoneId())
+        val current = dayState(state.data.lessons, Instant.now(), state.zoneId())
         val target = if (homework) state.data.study.timerEnd?.let(Instant::ofEpochMilli) else current.target
         if (target == null || !target.isAfter(Instant.now())) {
             android.widget.Toast.makeText(context, "Нет ближайшего занятия с известным временем", android.widget.Toast.LENGTH_SHORT).show()
@@ -122,7 +122,7 @@ object Notifications {
         if (!prefs.getBoolean("active", false) || !canPost(context)) return
         if (state.prefs.biometric || !state.linked) { stopLive(context); return }
         val now = Instant.now()
-        val zone = state.prefs.zoneId()
+        val zone = state.zoneId()
         val day = dayState(state.data.lessons, now, zone)
         val current = day.current ?: day.next
         val homework = prefs.getBoolean("homework", false)
@@ -161,7 +161,7 @@ object Notifications {
         manager.cancelAllWorkByTag(REMINDER_TAG)
         if (!state.prefs.notifications || !state.linked || state.demo) return
         val now = Instant.now()
-        val zone = state.prefs.zoneId()
+        val zone = state.zoneId()
         val today = LocalDate.now(zone)
         val source = state.account?.cacheKey ?: "manual"
         fun enqueue(id: String, at: Instant?, kind: String) {
@@ -236,7 +236,7 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
                 "Таймер задания", "Время вышло", "homework", state.prefs.quiet)
         } else {
             val lesson = state.data.lessons.firstOrNull { it.id == id && !it.cancelled } ?: return Result.success()
-            val zone = state.prefs.zoneId()
+            val zone = state.zoneId()
             val desired = if (kind == "start") lesson.startAt(zone) else lesson.endAt(zone)
             if (desired != null && desired.minusSeconds(state.prefs.leadMinutes * 60L).toEpochMilli() == at && desired.isAfter(Instant.now()))
                 Notifications.notice(applicationContext, "$kind-$id".hashCode(),

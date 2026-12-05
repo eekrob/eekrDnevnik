@@ -19,7 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text as AppText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,18 +104,19 @@ class DnevnikWidget : GlanceAppWidget() {
     val kind = if (canSwitch && prefs[alternateDay] == true) {
         if (base == "today") "tomorrow" else "today"
     } else base
-    val zone = state.prefs.zoneId()
+    val zone = state.zoneId()
     val now = Instant.now()
     val date = now.atZone(zone).toLocalDate()
     val width = LocalSize.current.width
     val height = LocalSize.current.height
     val tiny = height < 100.dp || width < 145.dp
     val capacity = when { height >= 260.dp -> 5; height >= 175.dp -> 3; else -> 1 }
-    val lines = if (!state.linked || state.prefs.biometric) emptyList() else widgetRows(kind, state, date, now)
+    val day = dayState(state.data.lessons, now, zone)
+    val lines = if (!state.linked || state.prefs.biometric) emptyList() else widgetRows(kind, state, date, now, day)
     val total = pageCount(lines.size, capacity)
     val page = Math.floorMod(prefs[widgetPage] ?: 0, total)
     val route = when (kind) { "grades", "average" -> "grades"; "homework" -> "homework"; "changes" -> "changes"; else -> "schedule" }
-    val timer = dayState(state.data.lessons, now, zone).target
+    val timer = day.target
     Column(GlanceModifier.fillMaxSize().background(background).appWidgetBackground().padding(if (tiny) 6.dp else 10.dp)
         .clickable(actionStartActivity(screenIntent(context, route)))) {
         if (!tiny || total == 1) {
@@ -137,6 +138,7 @@ class DnevnikWidget : GlanceAppWidget() {
             val base = SystemClock.elapsedRealtime() + (timer.toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(0)
             view.setChronometer(R.id.widget_timer, base, null, true)
             view.setChronometerCountDown(R.id.widget_timer, true)
+            view.setTextColor(R.id.widget_timer, p.text.toArgb())
             AndroidRemoteViews(view)
         } else if (lines.isEmpty()) {
             Text("Данных нет", style = TextStyle(color = secondary, fontSize = 12.sp), maxLines = 2)
@@ -160,22 +162,24 @@ class DnevnikWidget : GlanceAppWidget() {
     }
 }
 
-internal fun widgetRows(kind: String, state: AppState, date: LocalDate, now: Instant): List<WidgetRow> {
+internal fun widgetRows(kind: String, state: AppState, date: LocalDate, now: Instant,
+                        day: DayState = dayState(state.data.lessons, now, state.zoneId())): List<WidgetRow> {
     val data = state.data
-    val day = dayState(data.lessons, now, state.prefs.zoneId())
     fun Lesson.row() = WidgetRow("№$number $name", "$date · $details", cancelled)
     return when (kind) {
         "today" -> data.lessons.filter { it.date == date.toString() }.map { it.row() }
         "tomorrow" -> data.lessons.filter { it.date == date.plusDays(1).toString() }.map { it.row() }
         "week" -> data.lessons.filter { it.date in monday(date).toString()..monday(date).plusDays(6).toString() }.map { it.row() }
         "current" -> listOfNotNull(day.current?.row())
-        "next" -> listOfNotNull((day.next ?: day.nextDay)?.row())
-        "timer", "progress" -> listOf(WidgetRow(day.state, "Осталось ${day.remaining} · ${(day.dayProgress * 100).toInt()}%"))
+        "next" -> listOfNotNull(day.upcoming?.row())
+        "timer" -> listOf(WidgetRow(day.state, day.focus?.name.orEmpty()))
+        "progress" -> listOf(WidgetRow(day.state, "Осталось ${day.remaining} · ${(day.dayProgress * 100).toInt()}%"))
         "grades" -> data.grades.map { WidgetRow("${it.value} · ${it.subject}", it.date.take(10)) }
         "average" -> listOfNotNull(average(data.grades)?.let { WidgetRow(formatAverage(it), "Средний балл") })
         "homework" -> data.tasks.filter { it.id !in data.done }.map { WidgetRow(it.subject, "${it.date} · ${it.text}") }
         "changes" -> data.changes.map { WidgetRow(it.kinds.joinToString(), (it.after ?: it.before)?.name.orEmpty(), it.after?.cancelled == true) }
-        else -> listOfNotNull(day.current?.row(), day.next?.row(), day.nextDay?.row(),
+        else -> listOfNotNull(day.current?.row(), (day.next ?: day.untimed)?.row(),
+            day.nextDay?.takeIf { day.untimed == null }?.row(),
             average(data.grades)?.let { WidgetRow("Средний балл · ${formatAverage(it)}") })
     }
 }

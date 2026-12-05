@@ -73,7 +73,7 @@ import androidx.compose.ui.unit.dp
     var accent by remember { mutableStateOf("") }
     var opacity by remember { mutableFloatStateOf(1f) }
     val now = java.time.Instant.now()
-    val today = now.atZone(state.prefs.zoneId()).toLocalDate()
+    val today = now.atZone(state.zoneId()).toLocalDate()
     val rows = widgetRows(mode, state, today, now)
     val capacity = when (size) { "Маленький" -> 1; "Средний" -> 3; else -> 6 }
     AlertDialog(onDismissRequest = close, title = { Text("Предпросмотр виджета") }, text = {

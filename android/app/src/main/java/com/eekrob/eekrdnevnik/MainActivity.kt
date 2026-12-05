@@ -235,7 +235,7 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable private fun Dashboard(state: AppState) {
-        val zone = state.prefs.zoneId()
+        val zone = state.zoneId()
         var now by remember { mutableStateOf(Instant.now()) }
         LaunchedEffect(Unit) { while (true) { now = Instant.now(); delay(1_000) } }
         val date = now.atZone(zone).toLocalDate()
@@ -252,12 +252,16 @@ class MainActivity : FragmentActivity() {
                     "live" -> item {
                         EekrCard(glass = true) {
                             Caption(if (scheduleKnown) day.state else "Нет подтверждённых данных на сегодня", if (scheduleKnown) Eekr.current.accent else Eekr.current.warning)
-                            val focus = if (scheduleKnown) day.current ?: day.next else null
+                            val focus = day.focus.takeIf { scheduleKnown }
                             Text(if (!scheduleKnown) { if (state.busy) "Загружаем расписание" else "Расписание не загружено" }
                                 else focus?.name ?: day.nextDay?.let { "Следующий учебный день · ${it.date}" } ?: "Свободное время",
                                 style = MaterialTheme.typography.titleLarge)
-                            if (focus != null) Caption("№${focus.number} · ${focus.details}")
-                            if (!scheduleKnown) EekrButton("Повторить загрузку", enabled = !state.busy) { lifecycleScope.launch { dnevnik.refresh(force = true) } }
+                            if (focus != null) Caption(listOf("№${focus.number}", focus.details).filter(String::isNotBlank).joinToString(" · "))
+                            if (state.account != null && (!scheduleKnown || day.target == null && day.untimed != null)) {
+                                EekrButton(if (scheduleKnown) "Обновить время занятий" else "Повторить загрузку", enabled = !state.busy) {
+                                    lifecycleScope.launch { dnevnik.refresh(force = true) }
+                                }
+                            }
                             if (scheduleKnown) day.target?.let {
                                 Caption(if (day.current != null) "До конца занятия" else "До начала занятия")
                                 Text(countdown(Duration.between(now, it).seconds), color = Eekr.current.accent,
@@ -321,7 +325,7 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable private fun ScheduleScreen(state: AppState) {
-        val now = LocalDate.now(state.prefs.zoneId())
+        val now = LocalDate.now(state.zoneId())
         var date by remember { mutableStateOf(now) }
         var scope by remember { mutableStateOf("Сегодня") }
         var query by remember { mutableStateOf("") }
@@ -330,7 +334,13 @@ class MainActivity : FragmentActivity() {
         var options by remember { mutableStateOf(false) }
         var newLesson by remember { mutableStateOf(false) }
         var editing by remember { mutableStateOf<Lesson?>(null) }
-        val from = when (scope) { "Неделя" -> monday(date); "Месяц" -> date.withDayOfMonth(1); else -> date }
+        val from = when (scope) {
+            "Сегодня" -> now
+            "Завтра" -> now.plusDays(1)
+            "Неделя" -> monday(date)
+            "Месяц" -> date.withDayOfMonth(1)
+            else -> date
+        }
         val end = when (scope) { "Неделя" -> from.plusDays(6); "Месяц" -> from.plusMonths(1).minusDays(1); else -> from }
         val rows = state.data.lessons.filter {
             it.date in from.toString()..end.toString() &&
@@ -374,7 +384,7 @@ class MainActivity : FragmentActivity() {
                                 })
                                 DropdownMenuItem(text = { Text("Передать в календарь (.ics)") }, onClick = {
                                     sharing = false
-                                    ScheduleExport.shareCalendar(this@MainActivity, rows, state.prefs.zoneId())
+                                    ScheduleExport.shareCalendar(this@MainActivity, rows, state.zoneId())
                                 })
                                 DropdownMenuItem(text = { Text("Изображение") }, onClick = {
                                     sharing = false
@@ -421,7 +431,7 @@ class MainActivity : FragmentActivity() {
                     topic?.let { Caption("Тема занятия"); Text(it) }
                     EekrField(note, { note = it }, "Личная заметка", multiline = true)
                     if (!lesson.cancelled && lesson.start.isNotBlank() && lesson.end.isNotBlank())
-                        EekrButton("Добавить в календарь") { calendar(lesson, state.prefs.zoneId()) }
+                        EekrButton("Добавить в календарь") { calendar(lesson, state.zoneId()) }
                     if (state.manual) {
                         EekrButton("Изменить занятие") { editing = lesson; selected = null }
                         EekrButton(if (lesson.cancelled) "Восстановить" else "Отменить занятие") {
@@ -559,6 +569,7 @@ class MainActivity : FragmentActivity() {
                     EekrToggle("Тактильный отклик", prefs.haptics) { value -> change { it.copy(haptics = value) } }
                     EekrToggle("Называть занятия парами", prefs.pairs) { value -> change { it.copy(pairs = value) } }
                     EekrField(zone, { zone = it }, "Часовой пояс · Asia/Omsk")
+                    if (prefs.zone.isBlank()) Caption("Для расписания · ${state.zoneId().id}")
                     EekrButton("Применить часовой пояс") {
                         if (zone.isBlank() || zone in ZoneId.getAvailableZoneIds()) {
                             error = ""

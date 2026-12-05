@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 @Composable fun GradesScreen(state: AppState) {
-    val today = LocalDate.now(state.prefs.zoneId())
+    val today = LocalDate.now(state.zoneId())
     var subject by remember { mutableStateOf("Все предметы") }
     var span by remember { mutableIntStateOf(30) }
     var target by remember { mutableStateOf("4.5") }
@@ -94,7 +94,7 @@ import java.time.LocalDate
     val owner = state.account?.id ?: if (state.manual) "manual" else "demo"
     var name by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf(LocalDate.now(state.prefs.zoneId()).toString()) }
+    var date by remember { mutableStateOf(LocalDate.now(state.zoneId()).toString()) }
     var important by remember { mutableStateOf(false) }
     val list = state.data.tasks.filter {
         (query.isBlank() || it.subject.contains(query, true) || it.text.contains(query, true)) &&

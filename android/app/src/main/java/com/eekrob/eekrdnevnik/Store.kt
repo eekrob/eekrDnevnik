@@ -97,6 +97,10 @@ data class AppState(
     val offline: Boolean = false
 ) {
     val linked get() = account != null || demo || manual
+    val schoolOffsetSeconds get() = account?.let { current ->
+        current.schools.firstOrNull { it.id == current.schoolId }?.offsetSeconds
+    }
+    fun zoneId() = prefs.zoneId(schoolOffsetSeconds)
 }
 
 class DnevnikApp : Application() {
@@ -123,6 +127,7 @@ class DnevnikStore(private val context: Context) {
     private val api = DnevnikApi()
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
+    private val schoolZoneAttempts = mutableMapOf<Pair<String, String>, Long>()
     private val mutable = MutableStateFlow(AppState(prefs = decode(prefsFile.getString("prefs", null)) ?: Preferences()))
     val state = mutable.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -218,11 +223,32 @@ class DnevnikStore(private val context: Context) {
         DnevnikWidget().updateAllSafely(context)
     }
 
+    private suspend fun restoreSchoolZone(state: AppState, account: Account, force: Boolean) {
+        if (state.prefs.zone.isNotBlank() || state.schoolOffsetSeconds != null || account.schoolId.isBlank()) return
+        val key = account.id to account.schoolId
+        val now = System.currentTimeMillis()
+        if (!force && schoolZoneAttempts[key]?.let { now - it < 1_800_000 } == true) return
+        val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
+        schoolZoneAttempts[key] = now
+        val offset = try { api.schoolOffset(account.schoolId, token) } catch (_: ApiFailure) { null } ?: return
+        val schools = account.schools.map { if (it.id == account.schoolId) it.copy(offsetSeconds = offset) else it }
+        val next = account.copy(schools = if (schools.any { it.id == account.schoolId }) schools else
+            schools + Institution(account.schoolId, "Учебное заведение", offset))
+        db.put(AccountRow(next.id, json.encodeToString(next)))
+        mutable.value = state.copy(account = next, accounts = state.accounts.map { if (it.id == next.id) next else it })
+    }
+
     suspend fun refresh(date: LocalDate? = null, force: Boolean = false, horizon: Int = 1) = lock.withLock {
+        val selected = mutable.value.account ?: return@withLock
+        if (selected.groupId.isBlank()) return@withLock
+        if (date == null) {
+            try { restoreSchoolZone(mutable.value, selected, force) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { mutable.value = mutable.value.copy(status = "Не удалось сохранить часовой пояс") }
+        }
         val initial = mutable.value
         val account = initial.account ?: return@withLock
-        if (account.groupId.isBlank()) return@withLock
-        val today = LocalDate.now(initial.prefs.zoneId())
+        val today = LocalDate.now(initial.zoneId())
         val selectedDate = date ?: today
         val first = monday(selectedDate)
         val requested = (0..horizon.coerceIn(0, 4)).map { first.plusWeeks(it.toLong()) }
@@ -247,12 +273,16 @@ class DnevnikStore(private val context: Context) {
         try {
             val row = db.bells(account.cacheKey)?.takeIf { now - it.at < 21_600_000 }
             var bells = row?.let { JSONArray(it.json).rows() }
+            var refreshBells = force
             for (week in weeks) {
                 try {
-                    val reply = api.schedule(account, week, token, bells)
-                    if (reply.bells.isNotEmpty() && bells == null) {
-                        bells = reply.bells
-                        db.put(BellRow(account.cacheKey, account.id, now, JSONArray(reply.bells).toString()))
+                    val reply = api.schedule(account, week, token, bells, refreshBells)
+                    if (reply.bells.isNotEmpty()) {
+                        refreshBells = false
+                        if (reply.bells != bells) {
+                            bells = reply.bells
+                            db.put(BellRow(account.cacheKey, account.id, now, JSONArray(reply.bells).toString()))
+                        }
                     }
                     if (week == monday(today)) home = reply.homework
                     val before = data.weeks[week.toString()]?.takeIf { it.source == reply.week.source }
@@ -356,7 +386,7 @@ class DnevnikStore(private val context: Context) {
         val current = mutable.value
         val account = current.account?.takeIf { it.groupId.isNotBlank() && it.person.isNotBlank() } ?: return
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
-        val analytics = api.analytics(account, period, LocalDate.now(current.prefs.zoneId()).toString(), current.data.lessons, token)
+        val analytics = api.analytics(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
         editData(account.cacheKey) { it.copy(analytics = it.analytics + (period.id to analytics)) }
     }
 
