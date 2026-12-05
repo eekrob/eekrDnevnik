@@ -52,10 +52,12 @@ adb shell input tap "$x" "$y"
 find_control 'Главная' >/dev/null
 mkdir -p out/android-screenshots
 adb exec-out screencap -p > out/android-screenshots/dashboard-portrait.png
-adb shell settings put system accelerometer_rotation 0
-adb shell settings put system user_rotation 1
 adb shell am start -W -a android.intent.action.VIEW -d 'eekrdnevnik://open/schedule' \
     -n "$package/com.eekrob.eekrdnevnik.MainActivity"
+find_control 'eekr Schedule · Настройки и преподаватели' >/dev/null
+adb shell settings put system accelerometer_rotation 0
+adb shell settings put system user_rotation 1
+sleep 1
 find_control 'eekr Schedule · Настройки и преподаватели' >/dev/null
 adb exec-out screencap -p > out/android-screenshots/schedule-landscape.png
 python3 - <<'PY'

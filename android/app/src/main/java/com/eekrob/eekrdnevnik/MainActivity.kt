@@ -55,6 +55,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         oauthState = savedInstanceState?.getString("oauthState")
+        route.value = savedInstanceState?.getString("screenRoute") ?: "home"
         enableEdgeToEdge(SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
         Shortcuts.install(this)
@@ -87,6 +88,7 @@ class MainActivity : FragmentActivity() {
     override fun onStop() { super.onStop(); if (!isChangingConfigurations) unlocked.value = false }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("oauthState", oauthState)
+        outState.putString("screenRoute", route.value)
         super.onSaveInstanceState(outState)
     }
 
