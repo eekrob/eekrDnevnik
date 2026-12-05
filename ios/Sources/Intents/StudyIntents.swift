@@ -180,9 +180,9 @@ struct StudyShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: ReadStudyIntent(.current), phrases: ["Текущая пара в \(.applicationName)"],
                     shortTitle: "Текущая пара", systemImageName: "clock")
-        AppShortcut(intent: ReadStudyIntent(.next), phrases: ["Следующая пара в \(.applicationName)"],
+        AppShortcut(intent: ReadStudyIntent(.next), phrases: ["Какая следующая пара в \(.applicationName)", "Следующая пара в \(.applicationName)"],
                     shortTitle: "Следующая пара", systemImageName: "arrow.right")
-        AppShortcut(intent: ReadStudyIntent(.untilEnd), phrases: ["Сколько до конца пары в \(.applicationName)"],
+        AppShortcut(intent: ReadStudyIntent(.untilEnd), phrases: ["Сколько времени до конца пары в \(.applicationName)", "Сколько до конца пары в \(.applicationName)"],
                     shortTitle: "До конца пары", systemImageName: "timer")
         AppShortcut(intent: ReadStudyIntent(.tomorrow), phrases: ["Расписание на завтра в \(.applicationName)"],
                     shortTitle: "Расписание на завтра", systemImageName: "calendar")

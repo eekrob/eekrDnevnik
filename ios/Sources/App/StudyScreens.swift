@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import Charts
 import SwiftUI
 import UIKit
@@ -187,6 +188,7 @@ struct SettingsScreen: View {
     @State private var importing = false
     @State private var settingsInput = ""
     @State private var profiles = false
+    @State private var showSiriTip = true
     @State private var updates = false
     @State private var whatsNew = false
     @State private var customAccent = ""
@@ -345,7 +347,10 @@ struct SettingsScreen: View {
             Text("Система").font(EekrType.brand(14))
             Button("Профили виджетов") { profiles = true }.buttonStyle(EekrButtonStyle())
             EekrCaption("Добавь eekrDnevnik в редакторе экрана «Домой». В настройках виджета можно выбрать отдельный профиль.")
-            EekrCaption("В приложении «Команды» добавь действие eekrDnevnik и назови команду своей голосовой фразой.")
+            SiriTipView(intent: ReadStudyIntent(.next), isVisible: $showSiriTip)
+                .siriTipViewStyle(.automatic)
+            ShortcutsLink()
+                .shortcutsLinkStyle(.automaticOutline)
             Button("Центр изменений") { store.route = "changes" }.buttonStyle(EekrButtonStyle())
             Button("Диагностика") { diagnostics.toggle() }.buttonStyle(EekrButtonStyle())
             if diagnostics {
