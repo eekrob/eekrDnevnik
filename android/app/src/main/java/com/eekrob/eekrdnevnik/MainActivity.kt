@@ -209,10 +209,10 @@ class MainActivity : FragmentActivity() {
                     else -> Dashboard(state)
                 }
             }
-            NavigationBar(containerColor = p.surface, contentColor = p.text, tonalElevation = 0.dp,
+            ShortNavigationBar(containerColor = p.surface, contentColor = p.text,
                 windowInsets = WindowInsets(0, 0, 0, 0)) {
                 destinations.forEach { tab ->
-                    NavigationBarItem(
+                    ShortNavigationBarItem(
                         selected = tab.id == page || (page == "changes" && tab.id == "home"),
                         onClick = {
                             if (state.prefs.haptics) window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
@@ -220,7 +220,7 @@ class MainActivity : FragmentActivity() {
                         },
                         icon = { Icon(tab.icon, contentDescription = null, modifier = Modifier.size(23.dp)) },
                         label = { Text(tab.title, fontSize = 10.sp, maxLines = 1) },
-                        colors = NavigationBarItemDefaults.colors(selectedIconColor = p.accent, selectedTextColor = p.text,
+                        colors = ShortNavigationBarItemDefaults.colors(selectedIconColor = p.accent, selectedTextColor = p.text,
                             indicatorColor = p.raised, unselectedIconColor = p.muted, unselectedTextColor = p.muted)
                     )
                 }
@@ -483,6 +483,7 @@ class MainActivity : FragmentActivity() {
         var input by remember { mutableStateOf("") }
         var error by remember { mutableStateOf("") }
         val prefs = state.prefs
+        val themes = remember { EekrThemes.names(this@MainActivity) }
         fun change(edit: (Preferences) -> Preferences) { lifecycleScope.launch { dnevnik.updatePrefs(edit) } }
         Pages {
             item { Text("Настройки", style = MaterialTheme.typography.titleLarge) }
@@ -514,9 +515,11 @@ class MainActivity : FragmentActivity() {
             item {
                 EekrCard {
                     Text("Оформление и время", style = MaterialTheme.typography.titleMedium)
-                    EekrMenu(prefs.theme, listOf("System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass"), { it }) { theme -> change { it.copy(theme = theme) } }
-                    EekrMenu("Цвет акцента", listOf("Фирменный", "Зелёный", "Красный", "Синий"), { it }) { name ->
-                        change { it.copy(accent = mapOf("Зелёный" to "B4CE96", "Красный" to "FF8886", "Синий" to "9DBBFF")[name].orEmpty()) }
+                    EekrMenu(if (prefs.theme == "System") "Системная" else prefs.theme, themes, { if (it == "System") "Системная" else it }) { theme -> change { it.copy(theme = theme) } }
+                    AlternateAppIconMenu()
+                    val accents = linkedMapOf("Цвет темы" to "", "Зелёный" to "B4CE96", "Красный" to "FF8886", "Синий" to "9DBBFF")
+                    EekrMenu(accents.entries.find { it.value == prefs.accent }?.key ?: "Свой акцент", accents.keys.toList(), { it }) { name ->
+                        change { it.copy(accent = accents.getValue(name)) }
                     }
                     EekrField(customAccent, { customAccent = it.trim().removePrefix("#").uppercase().take(6) }, "Свой цвет · HEX RRGGBB")
                     EekrButton("Применить цвет", enabled = customAccent.matches(Regex("[0-9A-Fa-f]{6}"))) { change { it.copy(accent = customAccent) } }

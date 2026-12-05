@@ -337,7 +337,7 @@ class DnevnikStore(private val context: Context) {
 
     suspend fun importPreferences(text: String): Boolean {
         val value = decode<Preferences>(text) ?: return false
-        if (value.theme !in listOf("System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass") ||
+        if (value.theme !in EekrThemes.names(context) ||
             value.leadMinutes !in 1..60 || value.opacity !in 0.45f..1f ||
             (value.zone.isNotBlank() && value.zone !in java.time.ZoneId.getAvailableZoneIds()) ||
             (value.accent.isNotBlank() && !value.accent.matches(Regex("[0-9a-fA-F]{6}")))) return false

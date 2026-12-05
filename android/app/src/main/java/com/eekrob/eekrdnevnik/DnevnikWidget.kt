@@ -1,5 +1,7 @@
 package com.eekrob.eekrdnevnik
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import android.app.Activity
 import android.appwidget.AppWidgetManager
 import android.content.Context
@@ -54,12 +56,12 @@ private val widgetColor = stringPreferencesKey("color")
 private val widgetOpacity = floatPreferencesKey("opacity")
 private val directionKey = ActionParameters.Key<Int>("direction")
 
-private val names = linkedMapOf("today" to "Сегодня", "tomorrow" to "Завтра", "week" to "Неделя",
+internal val widgetNames = linkedMapOf("today" to "Сегодня", "tomorrow" to "Завтра", "week" to "Неделя",
     "current" to "Текущее занятие", "next" to "Следующее занятие", "timer" to "Таймер", "grades" to "Оценки",
     "average" to "Средний балл", "homework" to "Задания", "changes" to "Изменения", "progress" to "Учебный день",
     "dashboard" to "Сводка")
-private val tones = linkedMapOf("EED5A0" to "Фирменный", "B4CE96" to "Зелёный", "FF8886" to "Красный", "9DBBFF" to "Синий")
-private data class WidgetRow(val label: String, val detail: String = "", val cancelled: Boolean = false)
+internal val widgetTones = linkedMapOf("EED5A0" to "Фирменный", "B4CE96" to "Зелёный", "FF8886" to "Красный", "9DBBFF" to "Синий")
+internal data class WidgetRow(val label: String, val detail: String = "", val cancelled: Boolean = false)
 
 class DnevnikWidgetReceiver : GlanceAppWidgetReceiver() { override val glanceAppWidget = DnevnikWidget() }
 
@@ -108,7 +110,7 @@ class DnevnikWidget : GlanceAppWidget() {
         .clickable(actionStartActivity(screenIntent(context, route)))) {
         if (!tiny || total == 1) {
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(names[kind] ?: "eekrDnevnik", modifier = GlanceModifier.defaultWeight(),
+                Text(widgetNames[kind] ?: "eekrDnevnik", modifier = GlanceModifier.defaultWeight(),
                     style = TextStyle(color = color, fontWeight = FontWeight.Bold, fontSize = 11.sp), maxLines = 1)
                 if (!tiny) Text("↻", GlanceModifier.clickable(actionRunCallback<RefreshWidget>()).padding(horizontal = 5.dp, vertical = 4.dp),
                     style = TextStyle(color = color, fontSize = 14.sp))
@@ -148,7 +150,7 @@ private fun slashColor(value: String, fallback: String): ColorProvider = ColorPr
     Color(runCatching { android.graphics.Color.parseColor("#$value") }.getOrElse { android.graphics.Color.parseColor("#$fallback") })
 )
 
-private fun widgetRows(kind: String, state: AppState, date: LocalDate, now: Instant): List<WidgetRow> {
+internal fun widgetRows(kind: String, state: AppState, date: LocalDate, now: Instant): List<WidgetRow> {
     val data = state.data
     val day = dayState(data.lessons, now, state.prefs.zoneId())
     fun Lesson.row() = WidgetRow("№$number $name", "$date · $details", cancelled)
@@ -201,13 +203,13 @@ class WidgetSetupActivity : ComponentActivity() {
                 var opacity by remember { mutableFloatStateOf(saved[widgetOpacity] ?: 1f) }
                 EekrTheme(com.eekrob.eekrdnevnik.Preferences(theme = "eekr Dark", accent = accent, opacity = opacity)) {
                     Surface(Modifier.fillMaxSize(), color = Eekr.current.background) {
-                        AppColumn(Modifier.appPadding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        AppColumn(Modifier.verticalScroll(rememberScrollState()).appPadding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             AppText("eekr Widgets", fontFamily = EekrBrand.current, fontSize = 24.sp)
-                            EekrMenu(names.getValue(mode), names.keys.toList(), { names.getValue(it) }) { mode = it }
-                            EekrMenu(tones.getValue(accent), tones.keys.toList(), { tones.getValue(it) }) { accent = it }
+                            EekrMenu(widgetNames.getValue(mode), widgetNames.keys.toList(), { widgetNames.getValue(it) }) { mode = it }
+                            EekrMenu(widgetTones.getValue(accent), widgetTones.keys.toList(), { widgetTones.getValue(it) }) { accent = it }
                             Caption("Непрозрачность")
                             androidx.compose.material3.Slider(opacity, { opacity = it }, valueRange = .45f..1f)
-                            EekrCard(glass = true) { Caption(names.getValue(mode), Eekr.current.accent); AppText("Предпросмотр оформления") }
+                            EekrCard(glass = true) { Caption(widgetNames.getValue(mode), Eekr.current.accent); AppText("Предпросмотр оформления") }
                             EekrButton("Сохранить виджет", primary = true) {
                                 lifecycleScope.launch {
                                     updateAppWidgetState(this@WidgetSetupActivity, id) { prefs ->

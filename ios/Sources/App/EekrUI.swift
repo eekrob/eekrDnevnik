@@ -30,8 +30,18 @@ struct EekrPalette {
         return parsed
     }()
 
+    private static let themes = tokens["themes"] as? [String: [String: String]] ?? [:]
+    static let names = ["System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass"]
+        + (tokens["themeOrder"] as? [String] ?? [])
+
+    static func usesLightAppearance(_ name: String) -> Bool {
+        name == "eekr Light" || themes[name]?["appearance"] == "light"
+    }
+
     init(_ preferences: Preferences = Preferences(), light: Bool = false) {
-        let source = Self.tokens[light ? "light" : "dark"] as? [String: String] ?? [:]
+        let preset = Self.themes[preferences.theme] ?? [:]
+        let defaults = Self.tokens[(light || Self.usesLightAppearance(preferences.theme)) ? "light" : "dark"] as? [String: String] ?? [:]
+        let source = defaults.merging(preset) { _, value in value }
         let size = Self.tokens["geometry"] as? [String: Double] ?? [:]
         func color(_ name: String, _ fallback: String) -> Color { Color(eekrHex: source[name] ?? fallback) }
         background = preferences.theme == "eekr AMOLED" ? .black : color("background", "1C1B19")
@@ -100,6 +110,7 @@ enum EekrType {
 }
 struct EekrCard<Content: View>: View {
     @Environment(\.eekr) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduced
     var glass: Bool
     let content: Content
     init(glass: Bool = false, @ViewBuilder content: () -> Content) {
@@ -112,12 +123,17 @@ struct EekrCard<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(palette.spacing + 2)
             .background {
-                if palette.glass { shape.fill(.ultraThinMaterial) }
+                if palette.glass && !reduced { shape.fill(.ultraThinMaterial) }
                 shape.fill(LinearGradient(colors: [glass ? palette.raised : palette.surface, palette.surface],
                                           startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .opacity(palette.opacity * (palette.glass ? 0.74 : 1))
+                    .opacity(reduced ? 1 : palette.opacity * (palette.glass ? 0.74 : 1))
             }
             .overlay { shape.strokeBorder(palette.border) }
+            .background {
+                if #available(iOS 26.0, *), glass && palette.glass && !reduced {
+                    shape.fill(.clear).glassEffect(.regular, in: shape)
+                }
+            }
     }
 }
 

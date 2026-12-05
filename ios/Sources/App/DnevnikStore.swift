@@ -271,7 +271,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
 
     func importSettings(_ text: String) -> Bool {
         guard let value = try? JSONDecoder().decode(Preferences.self, from: Data(text.utf8)),
-              ["System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass"].contains(value.theme),
+              EekrPalette.names.contains(value.theme),
               (1...60).contains(value.leadMinutes), (0.45...1).contains(value.opacity),
               value.zone.isEmpty || TimeZone(identifier: value.zone) != nil,
               value.accent.isEmpty || (value.accent.count == 6 && UInt32(value.accent, radix: 16) != nil) else { return false }

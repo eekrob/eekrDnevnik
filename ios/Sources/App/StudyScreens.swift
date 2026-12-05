@@ -178,6 +178,7 @@ struct SettingsScreen: View {
         }
         .onAppear { zone = store.prefs.zone; customAccent = store.prefs.accent }
         .onChange(of: store.prefs.zone) { _, value in zone = value }
+        .onChange(of: store.prefs.accent) { _, value in customAccent = value }
         .confirmationDialog("Удалить аккаунт с устройства?", isPresented: $signingOut, titleVisibility: .visible) {
             Button("Удалить аккаунт", role: .destructive) { store.signOut() }
             Button("Отмена", role: .cancel) {}
@@ -194,7 +195,7 @@ struct SettingsScreen: View {
                 }.navigationTitle("Импорт").toolbar { Button("Закрыть") { importing = false } }
             }
         }
-        .sheet(isPresented: $profiles) { WidgetProfilesScreen() }
+        .sheet(isPresented: $profiles) { WidgetProfilesScreen(store: store) }
         .sheet(isPresented: $updates) { ReleaseScreen() }
         .sheet(isPresented: $whatsNew) { WhatsNewScreen() }
     }
@@ -229,11 +230,12 @@ struct SettingsScreen: View {
         EekrCard {
             Text("Оформление и время").font(EekrType.brand(14))
             EekrMenu("Тема оформления", value: store.prefs.theme == "System" ? "Системная" : store.prefs.theme) {
-                ForEach(["System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass"], id: \.self) { theme in
+                ForEach(EekrPalette.names, id: \.self) { theme in
                     Button(theme == "System" ? "Системная" : theme) { store.configure { $0.theme = theme } }
                 }
             }
-            let options = [("Фирменный", ""), ("Зелёный", "B4CE96"), ("Красный", "FF8886"), ("Синий", "9DBBFF")]
+            AlternateAppIconMenu()
+            let options = [("Цвет темы", ""), ("Зелёный", "B4CE96"), ("Красный", "FF8886"), ("Синий", "9DBBFF")]
             EekrMenu("Цвет акцента", value: options.first { $0.1 == store.prefs.accent }?.0 ?? "Пользовательский") {
                 ForEach(options.indices, id: \.self) { i in
                     Button { store.configure { $0.accent = options[i].1 } } label: {

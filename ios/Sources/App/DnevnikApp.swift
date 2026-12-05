@@ -63,11 +63,8 @@ struct RootScreen: View {
     @State private var searching = false
 
     private var scheme: ColorScheme? {
-        switch store.prefs.theme {
-        case "System": nil
-        case "eekr Light": .light
-        default: .dark
-        }
+        guard store.prefs.theme != "System" else { return nil }
+        return EekrPalette.usesLightAppearance(store.prefs.theme) ? .light : .dark
     }
     private var palette: EekrPalette { EekrPalette(store.prefs, light: (scheme ?? systemTheme) == .light) }
 

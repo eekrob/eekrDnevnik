@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import java.time.LocalDate
 
 @Composable fun GlobalSearchDialog(state: AppState, navigate: (String) -> Unit, close: () -> Unit) {
     val context = LocalContext.current
@@ -58,7 +57,7 @@ import java.time.LocalDate
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             EekrCard {
                 Text("eekr Design", style = MaterialTheme.typography.titleMedium)
-                Text("Новая нижняя навигация Material 3, глобальный поиск, собственный акцентный цвет и улучшенные элементы управления.")
+                Text("12 новых тем, смена значка, нижняя навигация Material 3 Expressive, глобальный поиск, собственный акцентный цвет и улучшенные элементы управления.")
             }
             EekrCard {
                 Text("eekr Files", style = MaterialTheme.typography.titleMedium)
@@ -70,21 +69,59 @@ import java.time.LocalDate
 
 @Composable fun WidgetPreviewDialog(state: AppState, close: () -> Unit) {
     var size by remember { mutableStateOf("Средний") }
-    val today = LocalDate.now(state.prefs.zoneId()).toString()
-    val lessons = state.data.lessons.filter { it.date == today }
+    var mode by remember { mutableStateOf("today") }
+    var accent by remember { mutableStateOf("") }
+    var opacity by remember { mutableFloatStateOf(1f) }
+    val now = java.time.Instant.now()
+    val today = now.atZone(state.prefs.zoneId()).toLocalDate()
+    val rows = widgetRows(mode, state, today, now)
+    val capacity = when (size) { "Маленький" -> 1; "Средний" -> 3; else -> 6 }
     AlertDialog(onDismissRequest = close, title = { Text("Предпросмотр виджета") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            EekrMenu(size, listOf("Маленький", "Средний", "Большой"), { it }) { size = it }
-            EekrCard(glass = true) {
-                Caption("eekrDnevnik · Сегодня", Eekr.current.accent)
-                if (lessons.isEmpty()) Text("Нет сохранённых занятий на сегодня")
-                else lessons.take(when (size) { "Маленький" -> 1; "Средний" -> 3; else -> 6 }).forEach { lesson ->
-                    Text("№" + lesson.number + " · " + lesson.name)
-                    if (size != "Маленький") Caption(lesson.details)
+        LazyColumn(Modifier.heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item { EekrMenu(size, listOf("Маленький", "Средний", "Большой"), { it }) { size = it } }
+            item { EekrMenu(widgetNames.getValue(mode), widgetNames.keys.toList(), { widgetNames.getValue(it) }) { mode = it } }
+            val tones = mapOf("" to "Цвет темы") + widgetTones
+            item { EekrMenu(tones.getValue(accent), tones.keys.toList(), { tones.getValue(it) }) { accent = it } }
+            item { Caption("Непрозрачность"); Slider(opacity, { opacity = it }, valueRange = .45f..1f) }
+            item {
+                EekrTheme(state.prefs.copy(accent = accent.ifEmpty { state.prefs.accent }, opacity = opacity)) {
+                    EekrCard(glass = true) {
+                        Caption(widgetNames.getValue(mode), Eekr.current.accent)
+                        if (rows.isEmpty()) Text("Нет сохранённых данных")
+                        rows.take(capacity).forEach {
+                            Text(it.label, maxLines = 2)
+                            if (capacity > 1) Caption(it.detail)
+                        }
+                        if (rows.size > capacity) Caption("Страниц: ${(rows.size + capacity - 1) / capacity}")
+                    }
                 }
-                if (size == "Большой") Caption("Всего занятий: " + lessons.size)
             }
-            Caption("Предпросмотр использует локальные данные и текущую палитру. Размещение на домашнем экране выполняется системой.")
         }
     }, confirmButton = { TextButton(close) { Text("Готово") } })
+}
+
+@Composable
+fun AlternateAppIconMenu() {
+    val context = LocalContext.current
+    val manager = context.packageManager
+    val standard = android.content.ComponentName(context, MainActivity::class.java.name.substringBeforeLast('.') + ".LauncherDefault")
+    val midnight = android.content.ComponentName(context, MainActivity::class.java.name.substringBeforeLast('.') + ".LauncherMidnight")
+    val choices = linkedMapOf("Фирменный значок" to standard, "Midnight" to midnight)
+    var selected by remember {
+        mutableStateOf(if (manager.getComponentEnabledSetting(midnight) == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED) "Midnight" else "Фирменный значок")
+    }
+    var failed by remember { mutableStateOf(false) }
+    EekrMenu(selected, choices.keys.toList(), { it }) { name ->
+        if (name != selected) {
+            val next = choices.getValue(name)
+            val previous = choices.getValue(selected)
+            val flag = android.content.pm.PackageManager.DONT_KILL_APP
+            failed = runCatching {
+                manager.setComponentEnabledSetting(next, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED, flag)
+                manager.setComponentEnabledSetting(previous, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, flag)
+                selected = name
+            }.isFailure
+        }
+    }
+    if (failed) Caption("Не удалось сменить значок.", Eekr.current.error)
 }

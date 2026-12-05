@@ -28,10 +28,31 @@ private fun color(value: String) = Color(android.graphics.Color.parseColor("#$va
 data class EekrPalette(val background: Color, val surface: Color, val raised: Color, val border: Color,
     val accent: Color, val text: Color, val muted: Color, val success: Color, val warning: Color,
     val error: Color, val radius: Int, val control: Int, val spacing: Int, val inset: Int, val alpha: Float)
+object EekrThemes {
+    private val base = listOf("System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass")
+
+    fun tokens(context: Context): JSONObject =
+        JSONObject(context.assets.open("eekr.json").bufferedReader().use { it.readText() })
+
+    fun names(raw: JSONObject): List<String> {
+        val order = raw.getJSONArray("themeOrder")
+        return base + List(order.length(), order::getString)
+    }
+
+    fun names(context: Context): List<String> = names(tokens(context))
+
+    fun light(raw: JSONObject, theme: String, systemLight: Boolean): Boolean = when (theme) {
+        "System" -> systemLight
+        "eekr Light" -> true
+        else -> raw.getJSONObject("themes").optJSONObject(theme)?.optString("appearance") == "light"
+    }
+}
+
 private fun palette(raw: JSONObject, light: Boolean, prefs: Preferences): EekrPalette {
     val colors = raw.getJSONObject(if (light) "light" else "dark")
     val geometry = raw.getJSONObject("geometry")
-    fun from(key: String) = color(colors.getString(key))
+    val preset = raw.getJSONObject("themes").optJSONObject(prefs.theme)
+    fun from(key: String) = color(preset?.optString(key, colors.getString(key)) ?: colors.getString(key))
     val accent = if (prefs.accent.isBlank()) from("accent") else runCatching { color(prefs.accent) }.getOrElse { from("accent") }
     return EekrPalette(if (prefs.theme == "eekr AMOLED") Color.Black else from("background"), from("surface"), from("raised"),
         from("border"), accent, from("text"), from("muted"), from("success"), from("warning"), from("error"),
@@ -44,8 +65,8 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 
 @Composable fun EekrTheme(prefs: Preferences, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val built = remember { JSONObject(context.assets.open("eekr.json").bufferedReader().use { it.readText() }) }
-    val light = prefs.theme == "eekr Light" || (prefs.theme == "System" && androidx.compose.foundation.isSystemInDarkTheme().not())
+    val built = remember(context) { EekrThemes.tokens(context) }
+    val light = EekrThemes.light(built, prefs.theme, !androidx.compose.foundation.isSystemInDarkTheme())
     val p = remember(prefs, light) { palette(built, light, prefs) }
     val brand = remember { FontFamily(android.graphics.Typeface.createFromAsset(context.assets, "Unbounded.ttf")) }
     val body = remember { FontFamily(android.graphics.Typeface.createFromAsset(context.assets, "Inter.ttf")) }
@@ -60,10 +81,12 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
     )
     val scheme = if (light) lightColorScheme(primary = p.accent, background = p.background, surface = p.surface,
         onSurface = p.text, onBackground = p.text, onPrimary = if (p.accent.luminance() > .179f) Color.Black else Color.White, error = p.error, outline = p.border,
-        secondaryContainer = p.raised, onSecondaryContainer = p.accent)
+        secondaryContainer = p.raised, onSecondaryContainer = p.accent, surfaceContainer = p.surface,
+        surfaceContainerHigh = p.raised, onSurfaceVariant = p.muted, outlineVariant = p.border, inverseSurface = p.text, inverseOnSurface = p.background)
     else darkColorScheme(primary = p.accent, background = p.background, surface = p.surface,
         onSurface = p.text, onBackground = p.text, onPrimary = if (p.accent.luminance() > .179f) Color.Black else Color.White, error = p.error, outline = p.border,
-        secondaryContainer = p.raised, onSecondaryContainer = p.accent)
+        secondaryContainer = p.raised, onSecondaryContainer = p.accent, surfaceContainer = p.surface,
+        surfaceContainerHigh = p.raised, onSurfaceVariant = p.muted, outlineVariant = p.border, inverseSurface = p.text, inverseOnSurface = p.background)
     CompositionLocalProvider(Eekr provides p, EekrBrand provides brand, EekrMono provides mono) {
         MaterialTheme(colorScheme = scheme, typography = typography, content = content)
     }
