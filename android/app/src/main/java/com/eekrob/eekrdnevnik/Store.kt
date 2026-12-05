@@ -395,6 +395,18 @@ class DnevnikStore(private val context: Context) {
         editData(account.cacheKey) { it.copy(reportingPeriods = periods) }
     }
 
+    suspend fun loadJournal(period: ReportingPeriod) {
+        val current = mutable.value
+        val account = current.account?.takeIf { it.groupId.isNotBlank() && it.person.isNotBlank() }
+            ?: throw ApiFailure(404, "Журнал оценок")
+        val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: throw ApiFailure(401, "Журнал оценок")
+        val report = api.journal(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
+        editData(account.cacheKey) {
+            val previous = it.analytics[period.id] ?: PeriodAnalytics()
+            it.copy(analytics = it.analytics + (period.id to previous.copy(marks = report.marks, final = report.final ?: previous.final)))
+        }
+    }
+
     suspend fun loadAnalytics(period: ReportingPeriod) {
         val current = mutable.value
         val account = current.account?.takeIf { it.groupId.isNotBlank() && it.person.isNotBlank() } ?: return

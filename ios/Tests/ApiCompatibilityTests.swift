@@ -93,6 +93,10 @@ final class ApiCompatibilityTests: XCTestCase {
         XCTAssertEqual(report.attendance, ["late": 1])
         XCTAssertEqual(report.ranks?.first?.position, 2)
         XCTAssertEqual(report.ranks?.first?.participants, 3)
+        let journal = try await client.journal(account, period, "2026-12-05", [], "test")
+        XCTAssertEqual(journal.marks?.count, 2)
+        XCTAssertEqual(journal.final?.first?.value, report.final?.first?.value)
+        XCTAssertNil(journal.ranks)
 
         let locked = DnevnikClient(transport: { _, _ in ApiReply(status: 403, body: Data()) }, delay: { _ in })
         let denied = try await locked.analytics(account, period, "2026-12-05", [], "test")

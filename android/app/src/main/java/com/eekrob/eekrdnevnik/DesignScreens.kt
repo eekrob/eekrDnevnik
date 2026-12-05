@@ -75,7 +75,13 @@ import androidx.compose.ui.unit.dp
     val now = java.time.Instant.now()
     val today = now.atZone(state.zoneId()).toLocalDate()
     val rows = widgetRows(mode, state, today, now)
-    val capacity = when (size) { "Маленький" -> 1; "Средний" -> 3; else -> 6 }
+    val gradeSummary = if (mode == "scheduleGrades") state.data.grades.take(5).joinToString("  ") { it.value } else ""
+    val height = when (size) { "Маленький" -> 72; "Средний" -> 185; else -> 285 }
+    val tiny = size == "Маленький"
+    val header = if (tiny && gradeSummary.isNotBlank()) 0 else if (tiny) 17 else 25
+    val space = height - (if (tiny) 10 else 16) - (if (gradeSummary.isBlank()) 0 else 21)
+    val plan = widgetListPlan(space, rows.size, header, if (tiny) 18 else 24, tiny)
+    val capacity = plan.capacity
     AlertDialog(onDismissRequest = close, title = { Text("Предпросмотр виджета") }, text = {
         LazyColumn(Modifier.heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { EekrMenu(size, listOf("Маленький", "Средний", "Большой"), { it }) { size = it } }
@@ -90,10 +96,11 @@ import androidx.compose.ui.unit.dp
                         if (rows.isEmpty()) Text(if (mode == "today") "Нет сохранённых занятий на сегодня" else "Нет сохранённых данных")
                         rows.take(capacity).forEach {
                             Text(it.label, maxLines = 2)
-                            if (capacity > 1) Caption(it.detail)
+                            if (plan.detailed && it.detail.isNotBlank()) Caption(it.detail)
                         }
                         if (size == "Большой" && mode in listOf("today", "tomorrow", "week")) Caption("Всего занятий: ${rows.size}")
-                        if (rows.size > capacity) Caption("Страниц: ${(rows.size + capacity - 1) / capacity}")
+                        if (rows.size > capacity) Caption("Страниц: ${pageCount(rows.size, capacity)}")
+                        if (gradeSummary.isNotBlank()) Caption("Оценки · $gradeSummary", Eekr.current.accent)
                     }
                 }
             }

@@ -270,6 +270,25 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         edit { $0.reportingPeriods = periods }
     }
 
+    func loadJournal(_ period: ReportingPeriod) async throws {
+        guard let account, !account.person.isEmpty, !account.groupId.isEmpty else {
+            throw ApiFailure(status: 404, endpoint: "Журнал оценок")
+        }
+        guard let token = Keychain.token(account.id) else { throw ApiFailure(status: 401, endpoint: "Журнал оценок") }
+        let id = generation
+        let report = try await api.journal(account, period, prefs.clock.day(Date()), data.lessons, token)
+        try Task.checkCancellation()
+        guard generation == id else { throw CancellationError() }
+        edit {
+            var cached = $0.analytics ?? [:]
+            var periodData = cached[period.id] ?? PeriodAnalytics()
+            periodData.marks = report.marks
+            periodData.final = report.final ?? periodData.final
+            cached[period.id] = periodData
+            $0.analytics = cached
+        }
+    }
+
     func loadAnalytics(_ period: ReportingPeriod) async throws {
         guard let account, !account.person.isEmpty, !account.groupId.isEmpty,
               let token = Keychain.token(account.id) else { return }

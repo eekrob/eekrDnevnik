@@ -12,6 +12,7 @@ struct GradesScreen: View {
     @State private var forecastGrade = 5
     @State private var forecastWeight = "1"
     @State private var showAnalytics = false
+    @State private var showJournal = false
     private var rows: [Grade] {
         let clock = store.prefs.clock
         let from = clock.shift(clock.day(Date()), 1 - span)
@@ -24,6 +25,7 @@ struct GradesScreen: View {
         let grouped = Dictionary(grouping: grades, by: \.subject)
         ScreenPages {
             Text("Оценки").font(EekrType.brand(23, .title))
+            Button("Журнал за весь период") { showJournal = true }.buttonStyle(EekrButtonStyle(emphasized: true))
             Button("eekr Analytics · Учебные периоды") { showAnalytics = true }.buttonStyle(EekrButtonStyle())
             HStack {
                 EekrMenu("Предмет", value: subject) { ForEach(subjects, id: \.self) { name in Button(name) { subject = name } } }
@@ -68,7 +70,9 @@ struct GradesScreen: View {
                     else { EekrCaption("Проверь средний балл, вес и выбранную оценку") }
                 }
             }
-        }.sheet(isPresented: $showAnalytics) { AnalyticsScreen(store: store) }
+        }
+        .sheet(isPresented: $showAnalytics) { AnalyticsScreen(store: store) }
+        .sheet(isPresented: $showJournal) { JournalScreen(store: store) }
     }
     private struct Distribution: Identifiable {
         let value: Int

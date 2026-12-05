@@ -249,6 +249,17 @@ class DnevnikApi(
         }.distinctBy(ReportingPeriod::id).sortedWith(compareBy(ReportingPeriod::start, ReportingPeriod::end, ReportingPeriod::id))
     }
 
+    suspend fun journal(account: Account, period: ReportingPeriod, date: String, lessons: List<Lesson>, token: String): PeriodAnalytics {
+        val end = minOf(date, period.end)
+        if (end < period.start) return PeriodAnalytics(marks = emptyList())
+        val marks = grades(account, period.start, end, lessons, token)
+        val official = try { finalGrades(account, period, token) } catch (e: ApiFailure) {
+            if (e.status == 401) throw e
+            null
+        }
+        return PeriodAnalytics(marks = marks, final = official)
+    }
+
     suspend fun analytics(account: Account, period: ReportingPeriod, date: String, lessons: List<Lesson>, token: String): PeriodAnalytics = coroutineScope {
         val end = minOf(date, period.end)
         if (end < period.start) return@coroutineScope PeriodAnalytics()

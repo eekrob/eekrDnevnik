@@ -194,8 +194,8 @@ actor DnevnikClient {
         let raw = try rows(response, "marks")
         var names = Dictionary(lessons.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         if raw.contains(where: { ($0["subject"] as? Record)?.text("name").isEmpty != false && names[$0.id("lesson_str", "lesson")] == nil }),
-           let source = try await optional("Предметы для оценок", "edu-groups/\(account.groupId)/lessons/\(begin)/\(date)T23:59:59", token) {
-            for item in try rows(source, "lessons") {
+           let source = try await optionalRows("Предметы для оценок", "edu-groups/\(account.groupId)/lessons/\(begin)/\(date)T23:59:59", token, keys: ["lessons"]) {
+            for item in source {
                 if let name = (item["subject"] as? Record)?.text("name"), !name.isEmpty { names[item.identifier] = name }
             }
         }
@@ -239,6 +239,16 @@ actor DnevnikClient {
             let name = item.text("name")
             return ReportingPeriod(id: item.identifier, name: name.isEmpty ? "\(start) — \(end)" : name, start: start, end: end)
         }.sorted { ($0.start, $0.end, $0.id) < ($1.start, $1.end, $1.id) }
+    }
+
+    func journal(_ account: Account, _ period: ReportingPeriod, _ date: String, _ lessons: [Lesson], _ token: String) async throws -> PeriodAnalytics {
+        let end = min(date, period.end)
+        guard end >= period.start else { return PeriodAnalytics(marks: []) }
+        let marks = try await grades(account, period.start, end, lessons, token)
+        var official: [Grade]? = nil
+        do { official = try await finalGrades(account, period, token) }
+        catch let failure as ApiFailure where failure.status != 401 {}
+        return PeriodAnalytics(marks: marks, final: official)
     }
 
     func analytics(_ account: Account, _ period: ReportingPeriod, _ date: String, _ lessons: [Lesson], _ token: String) async throws -> PeriodAnalytics {

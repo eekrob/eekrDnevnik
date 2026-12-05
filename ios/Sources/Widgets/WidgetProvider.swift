@@ -3,11 +3,11 @@ import Foundation
 import WidgetKit
 
 enum WidgetMode: String, AppEnum {
-    case today, tomorrow, week, current, next, timer, grades, average, homework, changes, progress, dashboard
+    case today, tomorrow, week, current, next, timer, grades, scheduleGrades, average, homework, changes, progress, dashboard
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Раздел")
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
         .today: "Сегодня", .tomorrow: "Завтра", .week: "Неделя", .current: "Текущее занятие", .next: "Следующее занятие",
-        .timer: "Таймер", .grades: "Оценки", .average: "Средний балл", .homework: "Задания",
+        .timer: "Таймер", .grades: "Оценки", .scheduleGrades: "Расписание и оценки", .average: "Средний балл", .homework: "Задания",
         .changes: "Изменения", .progress: "Учебный день", .dashboard: "Сводка"
     ]
     var label: String {
@@ -19,6 +19,7 @@ enum WidgetMode: String, AppEnum {
         case .next: "Следующее занятие"
         case .timer: "Таймер"
         case .grades: "Оценки"
+        case .scheduleGrades: "Расписание и оценки"
         case .average: "Средний балл"
         case .homework: "Задания"
         case .changes: "Изменения"

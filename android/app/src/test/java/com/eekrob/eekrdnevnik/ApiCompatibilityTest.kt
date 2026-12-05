@@ -157,6 +157,10 @@ class ApiCompatibilityTest {
         assertEquals(mapOf("late" to 1), report.attendance)
         assertEquals(2, report.ranks?.single()?.position)
         assertEquals(3, report.ranks?.single()?.participants)
+        val journal = api.journal(account, period, "2026-12-05", emptyList(), "test")
+        assertEquals(2, journal.marks?.size)
+        assertEquals(report.final, journal.final)
+        assertEquals(null, journal.ranks)
 
         val locked = DnevnikApi(Transport { _, _ -> ApiReply(403, "") }, retryDelay = {})
         val denied = locked.analytics(account, period, "2026-12-05", emptyList(), "test")

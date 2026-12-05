@@ -16,6 +16,25 @@ class CoreTest {
         val day = JSONObject(fixture("schedule")).array("days").first()
         return day.array("lessons").map { normalizeLesson(it, day) }
     }
+    @Test fun journalKeepsEveryMarkInDateOrderAndIncludesFinalOnlySubjects() {
+        val marks = listOf(Grade("2", "Русский", "5", "2026-09-10", 2.0),
+            Grade("1", "Русский", "2", "2026-09-01"))
+        val rows = journalRows(marks, listOf(Grade("f", "Математика", "4", "")))
+        assertEquals(listOf("Математика", "Русский"), rows.map(JournalRow::subject))
+        assertEquals(listOf("4"), rows[0].finalMarks.map(Grade::value))
+        assertEquals(listOf("2", "5"), rows[1].marks.map(Grade::value))
+        assertEquals(4.0, average(rows[1].marks)!!, 0.0001)
+    }
+
+    @Test fun widgetShowsSevenLessonsAndPagesEveryRowOnSmallSizes() {
+        val lessons = (1..7).toList()
+        val large = widgetListPlan(248, lessons.size, 25, 24, false)
+        assertEquals(lessons, pageOf(lessons, 0, large.capacity))
+        val small = widgetListPlan(62, lessons.size, 17, 18, true)
+        assertTrue(small.capacity < lessons.size)
+        assertEquals(lessons, (0 until pageCount(lessons.size, small.capacity)).flatMap { pageOf(lessons, it, small.capacity) })
+    }
+
     @Test fun cancellationAndMove() {
         val plan = lessons()
         assertEquals("76543210000000011", plan[0].id)

@@ -22,6 +22,7 @@ import java.time.LocalDate
     var forecastGrade by remember { mutableIntStateOf(5) }
     var forecastWeight by remember { mutableStateOf("1") }
     var showAnalytics by remember { mutableStateOf(false) }
+    var showJournal by remember { mutableStateOf(false) }
     val all = state.data.grades
     val available = listOf("Все предметы") + all.map(Grade::subject).distinct().sorted()
     val rows = all.filter {
@@ -31,6 +32,7 @@ import java.time.LocalDate
     Pages {
         item {
             Text("Оценки", style = MaterialTheme.typography.titleLarge)
+            EekrButton("Журнал за весь период", primary = true) { showJournal = true }
             EekrButton("eekr Analytics · Учебные периоды") { showAnalytics = true }
             EekrMenu(subject, available, { it }) { subject = it }
             EekrMenu("$span дней", listOf(7, 14, 30), { "$it дней" }) { span = it }
@@ -79,6 +81,7 @@ import java.time.LocalDate
         }
     }
     if (showAnalytics) AnalyticsDialog(state) { showAnalytics = false }
+    if (showJournal) JournalDialog(state) { showJournal = false }
 }
 
 @Composable fun HomeworkScreen(state: AppState) {

@@ -14,6 +14,27 @@ final class CoreTests: XCTestCase {
         let day = try XCTUnwrap(rows(reply, "days").first)
         return try rows(day, "lessons").map { try normalizeLesson($0, day, [], clock) }
     }
+    func testJournalKeepsEveryMarkInDateOrderAndIncludesFinalOnlySubjects() {
+        let recents = [
+            Grade(id: "2", subject: "Русский", value: "5", date: "2026-09-10", weight: 2),
+            Grade(id: "1", subject: "Русский", value: "2", date: "2026-09-01")
+        ]
+        let rows = journalRows(recents, [Grade(id: "f", subject: "Математика", value: "4", date: "")])
+        XCTAssertEqual(rows.map(\.subject), ["Математика", "Русский"])
+        XCTAssertEqual(rows[0].finalMarks.map(\.value), ["4"])
+        XCTAssertEqual(rows[1].marks.map(\.value), ["2", "5"])
+        XCTAssertEqual(average(rows[1].marks), 4)
+    }
+
+    func testWidgetShowsSevenLessonsAndPagesEveryRowOnSmallSizes() {
+        let lessons = Array(1...7)
+        let large = WidgetListPlan(height: 265, count: lessons.count, header: 24, footer: 26, preferCompact: false)
+        XCTAssertEqual(pageOf(lessons, 0, large.capacity), lessons)
+        let small = WidgetListPlan(height: 104, count: lessons.count, header: 24, footer: 26, preferCompact: true)
+        XCTAssertLessThan(small.capacity, lessons.count)
+        XCTAssertEqual((0..<pageCount(lessons.count, small.capacity)).flatMap { pageOf(lessons, $0, small.capacity) }, lessons)
+    }
+
     func testCancellationAndMoveKeepOriginalTimes() throws {
         let plan = try lessons()
         XCTAssertEqual(plan[0].id, "76543210000000011")

@@ -6,6 +6,7 @@ private struct WidgetRow {
     let title: String
     var details: String = ""
     var cancelled: Bool = false
+    var compactDetail: String = ""
 }
 
 struct StudyWidgetView: View {
@@ -48,13 +49,18 @@ struct StudyWidgetView: View {
     private func panel(_ day: DayState, _ data: Snapshot, _ clock: StudyClock) -> some View {
         GeometryReader { proxy in
             let height = proxy.size.height
-            let capacity = max(1, min(10, Int((height - 55) / (entry.style.compact ? 23 : 34))))
             let all = rows(day, data, clock)
+            let gradeSummary = mode == .scheduleGrades && !preferences.biometric && entry.data?.linked == true
+                ? data.grades.prefix(5).map(\.value).joined(separator: "  ") : ""
+            let gradeHeight = gradeSummary.isEmpty ? 0 : 20
+            let plan = WidgetListPlan(height: Int(height) - gradeHeight, count: all.count,
+                                      header: 24, footer: 26, preferCompact: entry.style.compact || proxy.size.width < 125)
+            let capacity = plan.capacity
             let total = pageCount(all.count, capacity)
             let key = "widget.page.\(entry.style.id).\(mode.rawValue).\(family)"
             let stored = WidgetSnapshot.defaults?.integer(forKey: key) ?? 0
             let page = min(max(0, stored), total - 1)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(mode.label).font(EekrType.brand(10, .caption2)).lineLimit(1).minimumScaleFactor(0.72).foregroundStyle(accent)
                     Spacer(minLength: 3)
@@ -69,7 +75,7 @@ struct StudyWidgetView: View {
                         Link(destination: url) { Image(systemName: "arrow.clockwise").font(.caption).frame(width: 24, height: 21) }
                             .accessibilityLabel("Открыть и обновить")
                     }
-                }
+                }.frame(height: 24)
                 if preferences.biometric { Text("Открой защищённое приложение").font(EekrType.body(12, .caption)).foregroundStyle(muted) }
                 else if entry.data?.linked != true { Text("Открой eekrDnevnik для настройки").font(EekrType.body(12, .caption)).foregroundStyle(muted) }
                 else if mode == .timer, let target = day.target, entry.date < target {
@@ -85,13 +91,14 @@ struct StudyWidgetView: View {
                     ForEach(shown.indices, id: \.self) { index in
                         let row = shown[index]
                         VStack(alignment: .leading, spacing: 1) {
-                            Text((row.cancelled ? "Отм. · " : "") + row.title)
+                            let title = (row.cancelled ? "Отм. · " : "") + row.title
+                            Text(plan.detailed || row.compactDetail.isEmpty ? title : "\(row.compactDetail)  \(title)")
                                 .foregroundStyle(row.cancelled && rendering == .fullColor ? palette.error : .primary)
-                                .font(EekrType.body(12, .caption)).lineLimit(capacity == 1 ? 2 : 1)
-                            if !entry.style.compact && !row.details.isEmpty && height > 90 {
+                                .font(EekrType.body(12, .caption)).lineLimit(1)
+                            if plan.detailed && !row.details.isEmpty {
                                 Text(row.details).foregroundStyle(muted).font(EekrType.body(10, .caption2)).lineLimit(1)
                             }
-                        }
+                        }.frame(height: CGFloat(plan.rowHeight), alignment: .center)
                     }
                 }
                 Spacer(minLength: 0)
@@ -103,7 +110,13 @@ struct StudyWidgetView: View {
                             .accessibilityLabel("Страница \(page + 1) из \(total)")
                         Spacer(minLength: 0)
                         pageButton("chevron.right", "Следующая страница", key, (page + 1) % total)
-                    }
+                    }.frame(height: 26)
+                }
+                if !gradeSummary.isEmpty, let url = URL(string: "eekrdnevnik://open/grades") {
+                    let label = Text("Оценки · \(gradeSummary)").font(EekrType.body(10, .caption2))
+                        .foregroundStyle(accent).lineLimit(1).frame(height: CGFloat(gradeHeight))
+                    if family == .systemSmall { label }
+                    else { Link(destination: url) { label } }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -119,12 +132,17 @@ struct StudyWidgetView: View {
         let row = rows(day, data, clock).first
         let text = preferences.biometric ? "Учебные данные скрыты" : row.map { ($0.cancelled ? "Отм. · " : "") + $0.title } ?? "eekrDnevnik"
         switch family {
-        case .accessoryInline: Label(text, systemImage: "calendar").lineLimit(1)
+        case .accessoryInline:
+            if !preferences.biometric && mode == .scheduleGrades, let mark = data.grades.first {
+                Label(row == nil ? "Оценка \(mark.value)" : "\(mark.value) · \(text)", systemImage: "calendar").lineLimit(1)
+            } else { Label(text, systemImage: mode == .grades ? "list.number" : "calendar").lineLimit(1) }
         case .accessoryCircular:
             ZStack {
                 AccessoryWidgetBackground()
                 if !preferences.biometric && mode == .timer, let end = day.target, end > entry.date {
                     Text(timerInterval: entry.date...end, countsDown: true).font(.caption2).minimumScaleFactor(0.45)
+                } else if !preferences.biometric && (mode == .grades || mode == .scheduleGrades), let mark = data.grades.first {
+                    Text(mark.value).font(.headline).lineLimit(1).minimumScaleFactor(0.55)
                 } else if !preferences.biometric && mode == .average, let value = average(data.grades) {
                     Text(formattedAverage(value)).font(.caption.bold())
                 } else if !preferences.biometric && mode == .progress {
@@ -140,7 +158,9 @@ struct StudyWidgetView: View {
                     Text(timerInterval: entry.date...end, countsDown: true).font(.headline.monospacedDigit())
                 } else {
                     Text(text).font(.caption).lineLimit(1)
-                    if !preferences.biometric, let row, !row.details.isEmpty { Text(row.details).font(.caption2).lineLimit(1) }
+                    if !preferences.biometric && mode == .scheduleGrades && !data.grades.isEmpty {
+                        Text("Оценки · " + data.grades.prefix(3).map(\.value).joined(separator: " ")).font(.caption2).lineLimit(1)
+                    } else if !preferences.biometric, let row, !row.details.isEmpty { Text(row.details).font(.caption2).lineLimit(1) }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -148,10 +168,12 @@ struct StudyWidgetView: View {
     private func rows(_ day: DayState, _ data: Snapshot, _ clock: StudyClock) -> [WidgetRow] {
         let date = clock.day(entry.date)
         func row(_ lesson: Lesson) -> WidgetRow {
-            WidgetRow(title: "№\(lesson.number) \(lesson.name)", details: "\(lesson.date) · " + lesson.details, cancelled: lesson.cancelled)
+            WidgetRow(title: "№\(lesson.number) \(lesson.name)", details: "\(lesson.date) · " + lesson.details,
+                      cancelled: lesson.cancelled, compactDetail: [mode == .week ? String(lesson.date.suffix(5)) : "", lesson.start]
+                          .filter { !$0.isEmpty }.joined(separator: " "))
         }
         switch mode {
-        case .today: return data.lessons.filter { $0.date == date }.map(row)
+        case .today, .scheduleGrades: return data.lessons.filter { $0.date == date }.map(row)
         case .tomorrow: return data.lessons.filter { $0.date == clock.shift(date, 1) }.map(row)
         case .week:
             let first = clock.monday(date)

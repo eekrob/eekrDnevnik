@@ -182,6 +182,28 @@ fun average(grades: List<Grade>): Double? {
     return numeric.sumOf { (mark, weight) -> mark * (weight / scale) } / numeric.sumOf { it.second / scale }
 }
 
+data class JournalRow(val subject: String, val marks: List<Grade>, val finalMarks: List<Grade>)
+
+fun journalRows(marks: List<Grade>, final: List<Grade> = emptyList()): List<JournalRow> {
+    val bySubject = marks.groupBy(Grade::subject)
+    val finalBySubject = final.groupBy(Grade::subject)
+    return (bySubject.keys + finalBySubject.keys).sorted().map { subject ->
+        JournalRow(subject, bySubject[subject].orEmpty().sortedBy(Grade::date),
+            finalBySubject[subject].orEmpty().sortedBy(Grade::date))
+    }
+}
+
+data class WidgetListPlan(val capacity: Int, val rowHeight: Int, val detailed: Boolean)
+
+fun widgetListPlan(height: Int, count: Int, header: Int, footer: Int, preferCompact: Boolean,
+                   compactHeight: Int = 20, detailHeight: Int = 34): WidgetListPlan {
+    val available = (height - header).coerceAtLeast(0)
+    val detail = !preferCompact && count <= available / detailHeight
+    val row = if (detail) detailHeight else compactHeight
+    val space = if (count > available / row) available - footer else available
+    return WidgetListPlan((space / row).coerceIn(1, 80), row, detail)
+}
+
 fun pageCount(size: Int, capacity: Int): Int = maxOf(1, (size + capacity - 1) / capacity)
 fun <T> pageOf(rows: List<T>, page: Int, capacity: Int): List<T> =
     rows.drop(page.coerceIn(0, pageCount(rows.size, capacity) - 1) * capacity).take(capacity)
