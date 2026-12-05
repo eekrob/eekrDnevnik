@@ -40,4 +40,40 @@ final class ApiCompatibilityTests: XCTestCase {
         XCTAssertEqual(mergeHomework([plain], [task])?.first?.attachments.count, 3)
         XCTAssertNil(mergeHomework(nil, nil))
     }
+
+    func testPeriodReportFiltersAttendanceAndUsesAuthorizedRank() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let input = try Data(contentsOf: root.appendingPathComponent("shared/fixtures/analytics.json"))
+        let routes = try XCTUnwrap(try JSONSerialization.jsonObject(with: input) as? Record)
+        let bodies = try routes.mapValues { try JSONSerialization.data(withJSONObject: $0) }
+        let client = DnevnikClient(transport: { path, _ in
+            if let body = bodies[path] { return ApiReply(status: 200, body: body) }
+            return ApiReply(status: 403, body: Data())
+        }, delay: { _ in })
+        let account = Account(id: "123", person: "456", name: "College", groups: [], schools: [], schoolId: "987", groupId: "789")
+        let clock = StudyClock(zone: .gmt)
+        let periods = try await client.periods(account, clock, "test")
+        let period = try XCTUnwrap(periods.first)
+        let report = try await client.analytics(account, period, "2026-12-05", [], "test")
+        XCTAssertEqual(report.marks?.count, 2)
+        XCTAssertEqual(report.final?.first?.subject, "Математика")
+        XCTAssertEqual(report.attendance, ["late": 1])
+        XCTAssertEqual(report.ranks?.first?.position, 2)
+        XCTAssertEqual(report.ranks?.first?.participants, 3)
+
+        let locked = DnevnikClient(transport: { _, _ in ApiReply(status: 403, body: Data()) }, delay: { _ in })
+        let denied = try await locked.analytics(account, period, "2026-12-05", [], "test")
+        XCTAssertNil(denied.marks)
+        XCTAssertNil(denied.attendance)
+        XCTAssertNil(denied.ranks)
+    }
+
+    func testWeekParityBeforeAnchor() {
+        let clock = StudyClock(zone: .gmt)
+        let rules = ScheduleAppearance(anchor: "2026-12-02", odd: false)
+        XCTAssertEqual(rules.weekLabel("2026-11-25", clock), "Нечётная неделя")
+        XCTAssertEqual(rules.weekLabel("2026-12-06", clock), "Чётная неделя")
+        XCTAssertEqual(rules.weekLabel("2026-12-14", clock), "Чётная неделя")
+        XCTAssertNil(ScheduleAppearance().weekLabel("2026-12-14", clock))
+    }
 }

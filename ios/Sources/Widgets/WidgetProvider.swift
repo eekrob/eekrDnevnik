@@ -69,6 +69,23 @@ struct WidgetPageIntent: AppIntent {
         return .result()
     }
 }
+struct ToggleWidgetDay: AppIntent {
+    static let title: LocalizedStringResource = "Переключить день виджета"
+    static let isDiscoverable = false
+    @Parameter(title: "Профиль") var key: String
+
+    init() {}
+    init(_ key: String) { self.key = key }
+
+    func perform() async throws -> some IntentResult {
+        guard key.hasPrefix("widget.alternate."), key.count < 180 else { return .result() }
+        if let defaults = WidgetSnapshot.defaults {
+            defaults.set(!defaults.bool(forKey: key), forKey: key)
+        }
+        WidgetCenter.shared.reloadTimelines(ofKind: "eekrDnevnik.widget")
+        return .result()
+    }
+}
 struct StudyEntry: TimelineEntry {
     let date: Date
     let data: WidgetSnapshot?

@@ -23,6 +23,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -319,6 +320,7 @@ class DnevnikStore(private val context: Context) {
         val next = update(mutable.value.prefs)
         prefsFile.edit().putString("prefs", json.encodeToString(next)).apply()
         mutable.value = mutable.value.copy(prefs = next)
+        if (next.biometric) Notifications.stopLive(context)
         Notifications.plan(context, mutable.value)
         DnevnikWidget().updateAllSafely(context)
     }
@@ -366,6 +368,7 @@ class DnevnikStore(private val context: Context) {
         val key = current.account?.cacheKey ?: if (current.manual) "manual" else "demo"
         if (!current.demo) db.put(SnapshotRow(key, current.account?.id ?: key, json.encodeToString(data)))
         mutable.value = current.copy(data = data)
+        Notifications.updateLive(context, mutable.value)
         Notifications.plan(context, mutable.value)
         DnevnikWidget().updateAllSafely(context)
     }

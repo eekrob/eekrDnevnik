@@ -13,7 +13,16 @@ struct StudyWidgetView: View {
     @Environment(\.widgetRenderingMode) private var rendering
     @Environment(\.colorScheme) private var scheme
     let entry: StudyEntry
-    private var mode: WidgetMode { entry.mode }
+    private var canSwitchDay: Bool {
+        [.systemMedium, .systemLarge, .systemExtraLarge].contains(family) && (entry.mode == .today || entry.mode == .tomorrow)
+    }
+    private var switchKey: String { "widget.alternate.\(entry.style.id).\(entry.mode.rawValue).\(family)" }
+    private var mode: WidgetMode {
+        if canSwitchDay && WidgetSnapshot.defaults?.bool(forKey: switchKey) == true {
+            return entry.mode == .today ? .tomorrow : .today
+        }
+        return entry.mode
+    }
     private var preferences: Preferences {
         var prefs = entry.data?.prefs ?? Preferences()
         if !entry.style.accent.isEmpty { prefs.accent = entry.style.accent }
@@ -49,6 +58,13 @@ struct StudyWidgetView: View {
                 HStack {
                     Text(mode.label).font(EekrType.brand(10, .caption2)).lineLimit(1).minimumScaleFactor(0.72).foregroundStyle(accent)
                     Spacer(minLength: 3)
+                    if canSwitchDay && entry.data?.linked == true && !preferences.biometric {
+                        Button(intent: ToggleWidgetDay(switchKey)) {
+                            Image(systemName: "arrow.left.arrow.right").font(.caption).frame(width: 26, height: 22)
+                        }.buttonStyle(.plain)
+                            .foregroundStyle(accent)
+                            .accessibilityLabel(mode == .today ? "Показать завтра" : "Показать сегодня")
+                    }
                     if family != .systemSmall, let url = URL(string: "eekrdnevnik://open/refresh") {
                         Link(destination: url) { Image(systemName: "arrow.clockwise").font(.caption).frame(width: 24, height: 21) }
                             .accessibilityLabel("Открыть и обновить")

@@ -367,6 +367,10 @@ class MainActivity : FragmentActivity() {
                                     sharing = false
                                     ScheduleExport.share(this@MainActivity, rows, pdf = true)
                                 })
+                                DropdownMenuItem(text = { Text("Передать в календарь (.ics)") }, onClick = {
+                                    sharing = false
+                                    ScheduleExport.shareCalendar(this@MainActivity, rows, state.prefs.zoneId())
+                                })
                                 DropdownMenuItem(text = { Text("Изображение") }, onClick = {
                                     sharing = false
                                     ScheduleExport.share(this@MainActivity, rows, pdf = false)

@@ -151,6 +151,9 @@ fun StudyWorkspaceDialog(state: AppState, close: () -> Unit) {
                             val end = System.currentTimeMillis() + minutes * 60_000L
                             mutate { it.copy(timerEnd = end) }
                         }
+                        if (data.timerEnd != null && remaining > 0 && !state.prefs.biometric) {
+                            EekrButton("Показать таймер в уведомлении") { Notifications.startLive(context, state, homework = true) }
+                        }
                         if (data.timerEnd != null) EekrButton("Сбросить таймер") { mutate { it.copy(timerEnd = null) } }
                         if (!state.prefs.notifications) Caption("Звуковой сигнал доступен при включённых учебных уведомлениях")
                     }

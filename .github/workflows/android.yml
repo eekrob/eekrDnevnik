@@ -59,13 +59,21 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/eekr-release.jks"
           echo "EEKR_ANDROID_KEYSTORE=$RUNNER_TEMP/eekr-release.jks" >> "$GITHUB_ENV"
+      - name: Check shared theme contrast
+        run: python3 scripts/check-themes.py
       - name: Lint, test and build
         working-directory: android
         env:
           EEKR_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           EEKR_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           EEKR_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon lintDebug testDebugUnitTest assembleDebug assembleRelease bundleRelease
+        run: |
+          set -o pipefail
+          tasks=(lintDebug testDebugUnitTest assembleDebug assembleRelease bundleRelease)
+          if ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee "$RUNNER_TEMP/eekr-gradle.log"; then exit 0; fi
+          if ! grep -Eq 'Received status code (429|5[0-9][0-9])|Read timed out|Connection reset' "$RUNNER_TEMP/eekr-gradle.log"; then exit 1; fi
+          sleep 15
+          ./gradlew --no-daemon "${tasks[@]}"
       - name: Verify and name artifacts
         run: bash scripts/android-artifacts.sh
       - name: Upload Android packages

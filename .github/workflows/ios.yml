@@ -33,6 +33,8 @@ jobs:
           cd ios
           xcodegen generate
           xcodebuild -list -project eekrDnevnik.xcodeproj
+      - name: Check shared theme contrast
+        run: python3 scripts/check-themes.py
       - name: Test work with cached data and API fixtures
         working-directory: ios
         run: swift test
@@ -61,12 +63,11 @@ jobs:
           path: out/ios/
           if-no-files-found: error
       - name: Launch demo on iPhone simulator and capture screens
-        continue-on-error: true
-        timeout-minutes: 7
+        timeout-minutes: 10
         run: bash scripts/ios-smoke.sh "$RUNNER_TEMP/eekr-sim/Build/Products/Debug-iphonesimulator/eekrDnevnik.app"
       - name: Upload iOS smoke screenshots
         uses: actions/upload-artifact@v4
         with:
           name: eekrDnevnik-iOS-Screenshots
           path: out/screenshots/
-          if-no-files-found: ignore
+          if-no-files-found: error

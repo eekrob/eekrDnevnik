@@ -35,7 +35,10 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             prefs = try db.get("preferences") ?? Preferences()
             setMode(defaults.string(forKey: "active.mode") ?? "none")
             #if DEBUG
-            if demo, defaults.string(forKey: "preview.route") == "schedule" { route = "schedule" }
+            if demo {
+                if defaults.string(forKey: "preview.route") == "schedule" { route = "schedule" }
+                if let theme = defaults.string(forKey: "preview.theme"), EekrPalette.names.contains(theme) { prefs.theme = theme }
+            }
             #endif
         } catch { status = "Локальное хранилище недоступно" }
     }
@@ -291,7 +294,10 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             data = next
             publish()
             let settings = prefs
-            Task { await StudyNotifications.plan(next, settings) }
+            Task {
+                await StudyNotifications.plan(next, settings)
+                if !settings.biometric { await LiveController.update(next, settings.clock) }
+            }
         } catch { status = "Не удалось сохранить изменение" }
     }
 

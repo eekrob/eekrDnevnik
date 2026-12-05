@@ -75,4 +75,40 @@ class ApiCompatibilityTest {
         assertEquals(3, mergeHomework(listOf(plain), listOf(task))?.first()?.attachments?.size)
         assertEquals(null, mergeHomework(null, null))
     }
+
+    @Test fun periodReportFiltersAttendanceAndUsesAuthorizedRank() = runBlocking {
+        val fixture = javaClass.getResourceAsStream("/analytics.json")!!.bufferedReader().use { JSONObject(it.readText()) }
+        val api = DnevnikApi(Transport { path, _ ->
+            fixture.opt(path)?.let { ApiReply(200, it.toString()) } ?: ApiReply(403, "")
+        }, retryDelay = {})
+        val account = Account("123", "456", "College", emptyList(), emptyList(), "987", "789")
+        val period = api.periods(account, "test").single()
+        val report = api.analytics(account, period, "2026-12-05", emptyList(), "test")
+        assertEquals(2, report.marks?.size)
+        assertEquals("Математика", report.final?.single()?.subject)
+        assertEquals(mapOf("late" to 1), report.attendance)
+        assertEquals(2, report.ranks?.single()?.position)
+        assertEquals(3, report.ranks?.single()?.participants)
+
+        val locked = DnevnikApi(Transport { _, _ -> ApiReply(403, "") }, retryDelay = {})
+        val denied = locked.analytics(account, period, "2026-12-05", emptyList(), "test")
+        assertEquals(null, denied.marks)
+        assertEquals(null, denied.attendance)
+        assertEquals(null, denied.ranks)
+    }
+
+    @Test fun parityAndCalendarExportUseLocalDatesAndKnownTimes() {
+        val day = java.time.LocalDate.parse("2026-12-02")
+        val rules = ScheduleAppearance(anchor = day.toString(), odd = false)
+        assertEquals("Нечётная неделя", rules.weekLabel(day.minusWeeks(1)))
+        assertEquals("Чётная неделя", rules.weekLabel(day.plusWeeks(2)))
+        assertEquals(null, ScheduleAppearance().weekLabel(day))
+        val lesson = Lesson("1", day.toString(), 1, "Математика", "10:00", "11:00",
+            room = "Кабинет, 21; второй этаж")
+        val zone = java.time.ZoneId.of("Asia/Omsk")
+        val calendar = requireNotNull(ScheduleExport.calendarDocument(listOf(lesson, lesson, lesson.copy(id = "2", cancelled = true)), zone))
+        assertEquals(1, calendar.lineSequence().count { it == "BEGIN:VEVENT" })
+        org.junit.Assert.assertTrue(calendar.contains("DTSTART:20261202T040000Z"))
+        org.junit.Assert.assertTrue(calendar.contains("LOCATION:Кабинет\\, 21\\; второй этаж"))
+    }
 }

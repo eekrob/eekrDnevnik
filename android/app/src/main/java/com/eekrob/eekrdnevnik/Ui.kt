@@ -48,7 +48,7 @@ object EekrThemes {
     }
 }
 
-private fun palette(raw: JSONObject, light: Boolean, prefs: Preferences): EekrPalette {
+internal fun eekrPalette(raw: JSONObject, light: Boolean, prefs: Preferences): EekrPalette {
     val colors = raw.getJSONObject(if (light) "light" else "dark")
     val geometry = raw.getJSONObject("geometry")
     val preset = raw.getJSONObject("themes").optJSONObject(prefs.theme)
@@ -67,7 +67,7 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
     val context = LocalContext.current
     val built = remember(context) { EekrThemes.tokens(context) }
     val light = EekrThemes.light(built, prefs.theme, !androidx.compose.foundation.isSystemInDarkTheme())
-    val p = remember(prefs, light) { palette(built, light, prefs) }
+    val p = remember(prefs, light) { eekrPalette(built, light, prefs) }
     val brand = remember { FontFamily(android.graphics.Typeface.createFromAsset(context.assets, "Unbounded.ttf")) }
     val body = remember { FontFamily(android.graphics.Typeface.createFromAsset(context.assets, "Inter.ttf")) }
     val mono = remember { FontFamily(android.graphics.Typeface.createFromAsset(context.assets, "JetBrainsMono.ttf")) }

@@ -36,19 +36,24 @@ import UserNotifications
     }
 }
 
-enum StudyNotifications {
+@MainActor enum StudyNotifications {
+    private static var revision = 0
     static let prefix = "eekr-study-"
     static func request() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
     static func clear() {
+        revision += 1
         let center = UNUserNotificationCenter.current()
         center.removeAllDeliveredNotifications()
         center.removeAllPendingNotificationRequests()
     }
     static func plan(_ snapshot: Snapshot, _ prefs: Preferences) async {
+        revision += 1
+        let current = revision
         let center = UNUserNotificationCenter.current()
         let old = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(prefix) }.map(\.identifier)
+        guard current == revision else { return }
         center.removePendingNotificationRequests(withIdentifiers: old)
         guard prefs.notifications else { return }
         let now = Date()
@@ -74,6 +79,7 @@ enum StudyNotifications {
             if let end = study.timerEnd { events.append(("timer", "Таймер задания", end, "Время вышло")) }
         }
         for event in events.filter({ $0.2 > now }).sorted(by: { $0.2 < $1.2 }).prefix(55) {
+            guard current == revision else { return }
             let content = UNMutableNotificationContent()
             content.title = event.1
             content.body = event.3
@@ -114,16 +120,30 @@ enum DeviceProtection {
 
 @MainActor enum CalendarExport {
     static func save(_ lesson: Lesson, _ clock: StudyClock) async throws {
-        guard !lesson.cancelled, let start = lesson.startAt(clock), let end = lesson.endAt(clock), start < end else { throw CalendarError.time }
+        _ = try await save([lesson], clock)
+    }
+
+    static func save(_ lessons: [Lesson], _ clock: StudyClock) async throws -> Int {
+        let eligible = lessons.compactMap { lesson -> (Lesson, Date, Date)? in
+            guard !lesson.cancelled, let start = lesson.startAt(clock), let end = lesson.endAt(clock), start < end else { return nil }
+            return (lesson, start, end)
+        }
+        guard !eligible.isEmpty else { throw CalendarError.time }
         let store = EKEventStore()
         guard try await store.requestWriteOnlyAccessToEvents(), let calendar = store.defaultCalendarForNewEvents else { throw CalendarError.access }
-        let event = EKEvent(eventStore: store)
-        event.title = lesson.name
-        event.location = lesson.room
-        event.startDate = start
-        event.endDate = end
-        event.calendar = calendar
-        try store.save(event, span: .thisEvent)
+        var unique = Set<String>()
+        for (lesson, start, end) in eligible where unique.insert(lesson.id + "|" + lesson.date).inserted {
+            let event = EKEvent(eventStore: store)
+            event.title = lesson.name
+            event.location = lesson.room
+            event.startDate = start
+            event.endDate = end
+            event.timeZone = clock.zone
+            event.calendar = calendar
+            try store.save(event, span: .thisEvent, commit: false)
+        }
+        try store.commit()
+        return unique.count
     }
     enum CalendarError: LocalizedError {
         case time, access

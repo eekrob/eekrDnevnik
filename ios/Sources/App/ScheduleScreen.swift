@@ -13,6 +13,8 @@ struct ScheduleScreen: View {
     @State private var options = false
     @State private var editor = false
     @State private var export: URL?
+    @State private var calendarMessage = ""
+    @State private var batchCalendar = false
     private var clock: StudyClock { store.prefs.clock }
     private var start: String {
         let day = clock.day(date)
@@ -63,12 +65,14 @@ struct ScheduleScreen: View {
                         ShareLink(item: rows.map(exportLine).joined(separator: "\n")) { Label("Текстом", systemImage: "text.alignleft") }
                         Button("Подготовить PDF") { export = makeExport(rows, pdf: true) }
                         Button("Подготовить изображение") { export = makeExport(rows, pdf: false) }
+                        Button("Добавить показанные занятия в календарь") { batchCalendar = true }
                     } label: { Image(systemName: "square.and.arrow.up").font(.system(size: 17, weight: .medium)).foregroundStyle(palette.accent)
                         .frame(width: 44, height: 44).background(palette.raised, in: .rect(cornerRadius: palette.control))
                         .overlay { RoundedRectangle(cornerRadius: palette.control).strokeBorder(palette.border) } }
                     .buttonStyle(.plain).accessibilityLabel("Поделиться расписанием")
                 }
             }
+            if !calendarMessage.isEmpty { EekrCaption(calendarMessage) }
             if let export { ShareLink(item: export) { Label(export.pathExtension == "pdf" ? "Поделиться PDF" : "Поделиться изображением", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle()) }
             EekrField(label: "Предмет, тема, преподаватель или кабинет", value: $query)
             EekrMenu("Статус занятий", value: filter) {
@@ -86,6 +90,14 @@ struct ScheduleScreen: View {
         .task(id: "\(start)|\(scope)|\(store.account?.cacheKey ?? "")") {
             await store.refresh(start, horizon: scope == "Месяц" ? 4 : 0)
         }
+        .confirmationDialog("Добавить занятия в календарь?", isPresented: $batchCalendar, titleVisibility: .visible) {
+            Button("Добавить") {
+                Task {
+                    do { calendarMessage = "Событий добавлено: \(try await CalendarExport.save(rows, clock))" }
+                    catch { calendarMessage = error.localizedDescription }
+                }
+            }
+        } message: { Text("Занятия с указанным временем попадут в календарь по умолчанию.") }
         .sheet(item: $selected) { lesson in LessonDetails(lesson: lesson, store: store) }
         .sheet(isPresented: $calendar) {
             NavigationStack {

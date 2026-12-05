@@ -52,6 +52,7 @@ import java.time.LocalDate
 
 private val widgetKind = stringPreferencesKey("kind")
 private val widgetPage = intPreferencesKey("page")
+private val alternateDay = androidx.datastore.preferences.core.booleanPreferencesKey("alternateDay")
 private val widgetColor = stringPreferencesKey("color")
 private val widgetOpacity = floatPreferencesKey("opacity")
 private val directionKey = ActionParameters.Key<Int>("direction")
@@ -60,7 +61,7 @@ internal val widgetNames = linkedMapOf("today" to "Сегодня", "tomorrow" t
     "current" to "Текущее занятие", "next" to "Следующее занятие", "timer" to "Таймер", "grades" to "Оценки",
     "average" to "Средний балл", "homework" to "Задания", "changes" to "Изменения", "progress" to "Учебный день",
     "dashboard" to "Сводка")
-internal val widgetTones = linkedMapOf("EED5A0" to "Фирменный", "B4CE96" to "Зелёный", "FF8886" to "Красный", "9DBBFF" to "Синий")
+internal val widgetTones = linkedMapOf("" to "Цвет темы", "EED5A0" to "Фирменный", "B4CE96" to "Зелёный", "FF8886" to "Красный", "9DBBFF" to "Синий")
 internal data class WidgetRow(val label: String, val detail: String = "", val cancelled: Boolean = false)
 
 class DnevnikWidgetReceiver : GlanceAppWidgetReceiver() { override val glanceAppWidget = DnevnikWidget() }
@@ -88,12 +89,21 @@ class DnevnikWidget : GlanceAppWidget() {
 }
 
 @Composable private fun WidgetBody(context: Context, state: AppState, prefs: WidgetPreferences) {
-    val color = slashColor(prefs[widgetColor] ?: "EED5A0", "EED5A0")
-    val secondary = slashColor("BCB29C", "BCB29C")
-    val primary = slashColor("F1E2BF", "F1E2BF")
-    val error = slashColor("FF8886", "FF8886")
-    val background = ColorProvider(Color(0xff272522).copy(alpha = prefs[widgetOpacity] ?: 1f))
-    val kind = prefs[widgetKind] ?: "today"
+    val built = remember(context) { EekrThemes.tokens(context) }
+    val dark = (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+        android.content.res.Configuration.UI_MODE_NIGHT_YES
+    val p = eekrPalette(built, EekrThemes.light(built, state.prefs.theme, !dark),
+        state.prefs.copy(accent = prefs[widgetColor]?.ifBlank { state.prefs.accent } ?: state.prefs.accent))
+    val color = ColorProvider(p.accent)
+    val secondary = ColorProvider(p.muted)
+    val primary = ColorProvider(p.text)
+    val error = ColorProvider(p.error)
+    val background = ColorProvider(p.surface.copy(alpha = prefs[widgetOpacity] ?: 1f))
+    val base = prefs[widgetKind] ?: "today"
+    val canSwitch = base == "today" || base == "tomorrow"
+    val kind = if (canSwitch && prefs[alternateDay] == true) {
+        if (base == "today") "tomorrow" else "today"
+    } else base
     val zone = state.prefs.zoneId()
     val now = Instant.now()
     val date = now.atZone(zone).toLocalDate()
@@ -101,7 +111,7 @@ class DnevnikWidget : GlanceAppWidget() {
     val height = LocalSize.current.height
     val tiny = height < 100.dp || width < 145.dp
     val capacity = when { height >= 260.dp -> 5; height >= 175.dp -> 3; else -> 1 }
-    val lines = if (!state.linked) emptyList() else widgetRows(kind, state, date, now)
+    val lines = if (!state.linked || state.prefs.biometric) emptyList() else widgetRows(kind, state, date, now)
     val total = pageCount(lines.size, capacity)
     val page = Math.floorMod(prefs[widgetPage] ?: 0, total)
     val route = when (kind) { "grades", "average" -> "grades"; "homework" -> "homework"; "changes" -> "changes"; else -> "schedule" }
@@ -112,7 +122,11 @@ class DnevnikWidget : GlanceAppWidget() {
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(widgetNames[kind] ?: "eekrDnevnik", modifier = GlanceModifier.defaultWeight(),
                     style = TextStyle(color = color, fontWeight = FontWeight.Bold, fontSize = 11.sp), maxLines = 1)
-                if (!tiny) Text("↻", GlanceModifier.clickable(actionRunCallback<RefreshWidget>()).padding(horizontal = 5.dp, vertical = 4.dp),
+                if (!tiny && canSwitch && state.linked && !state.prefs.biometric) {
+                    Text("⇄", GlanceModifier.clickable(actionRunCallback<ToggleWidgetDay>()).padding(horizontal = 5.dp, vertical = 4.dp),
+                        style = TextStyle(color = color, fontSize = 14.sp))
+                }
+                if (!tiny && state.linked && !state.prefs.biometric) Text("↻", GlanceModifier.clickable(actionRunCallback<RefreshWidget>()).padding(horizontal = 5.dp, vertical = 4.dp),
                     style = TextStyle(color = color, fontSize = 14.sp))
             }
         }
@@ -146,10 +160,6 @@ class DnevnikWidget : GlanceAppWidget() {
     }
 }
 
-private fun slashColor(value: String, fallback: String): ColorProvider = ColorProvider(
-    Color(runCatching { android.graphics.Color.parseColor("#$value") }.getOrElse { android.graphics.Color.parseColor("#$fallback") })
-)
-
 internal fun widgetRows(kind: String, state: AppState, date: LocalDate, now: Instant): List<WidgetRow> {
     val data = state.data
     val day = dayState(data.lessons, now, state.prefs.zoneId())
@@ -178,6 +188,16 @@ class PageWidget : ActionCallback {
     }
 }
 
+class ToggleWidgetDay : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        updateAppWidgetState(context, glanceId) { prefs ->
+            prefs[alternateDay] = prefs[alternateDay] != true
+            prefs[widgetPage] = 0
+        }
+        DnevnikWidget().update(context, glanceId)
+    }
+}
+
 class RefreshWidget : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         Notifications.refresh(context)
@@ -199,7 +219,7 @@ class WidgetSetupActivity : ComponentActivity() {
             val saved = getAppWidgetState(this@WidgetSetupActivity, PreferencesGlanceStateDefinition, id)
             setContent {
                 var mode by remember { mutableStateOf(saved[widgetKind] ?: "today") }
-                var accent by remember { mutableStateOf(saved[widgetColor] ?: "EED5A0") }
+                var accent by remember { mutableStateOf(saved[widgetColor].orEmpty()) }
                 var opacity by remember { mutableFloatStateOf(saved[widgetOpacity] ?: 1f) }
                 EekrTheme(com.eekrob.eekrdnevnik.Preferences(theme = "eekr Dark", accent = accent, opacity = opacity)) {
                     Surface(Modifier.fillMaxSize(), color = Eekr.current.background) {
@@ -217,6 +237,7 @@ class WidgetSetupActivity : ComponentActivity() {
                                         prefs[widgetColor] = accent
                                         prefs[widgetOpacity] = opacity
                                         prefs[widgetPage] = 0
+                                        prefs[alternateDay] = false
                                     }
                                     DnevnikWidget().update(this@WidgetSetupActivity, id)
                                     setResult(Activity.RESULT_OK, result)
