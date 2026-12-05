@@ -323,6 +323,26 @@ class DnevnikStore(private val context: Context) {
         DnevnikWidget().updateAllSafely(context)
     }
 
+    suspend fun loadDirectory() {
+        val account = mutable.value.account?.takeIf { it.groupId.isNotBlank() } ?: return
+        val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
+        val teachers = api.teachers(account, token)
+        editData(account.cacheKey) { it.copy(directory = teachers) }
+    }
+
+    suspend fun loadTopic(lesson: Lesson): String? {
+        val account = mutable.value.account ?: return null
+        val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return null
+        val topic = api.topic(lesson, token) ?: return null
+        editData(account.cacheKey) { data ->
+            val key = monday(LocalDate.parse(lesson.date)).toString()
+            val week = data.weeks[key]
+            if (week == null) data else data.copy(weeks = data.weeks + (key to week.copy(rows =
+                week.rows.map { if (it.id == lesson.id) it.copy(topic = topic) else it })))
+        }
+        return topic
+    }
+
     suspend fun loadPeriods() {
         val account = mutable.value.account?.takeIf { it.groupId.isNotBlank() } ?: return
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return

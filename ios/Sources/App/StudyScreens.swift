@@ -85,6 +85,7 @@ struct HomeworkScreen: View {
     @State private var query = ""
     @State private var showingEditor = false
     @State private var showingFiles = false
+    @State private var showingStudy = false
     private var fileOwner: String { store.account?.id ?? (store.manual ? "manual" : "demo") }
     var body: some View {
         let tasks = store.data.tasks
@@ -97,6 +98,7 @@ struct HomeworkScreen: View {
         ScreenPages {
             Text("Задания").font(EekrType.brand(23, .title))
             EekrCaption("Выполнено \(tasks.filter { completed.contains($0.id) }.count) из \(tasks.count) · отметки хранятся на устройстве")
+            Button("eekr Study · План и материалы для учёбы") { showingStudy = true }.buttonStyle(EekrButtonStyle())
             EekrField(label: "Поиск", value: $query)
             HStack(spacing: 8) {
                 EekrMenu("Статус", value: filter) { ForEach(["Все", "В работе", "Выполненные"], id: \.self) { option in Button(option) { filter = option } } }
@@ -128,6 +130,7 @@ struct HomeworkScreen: View {
                 }
             }
         }
+        .sheet(isPresented: $showingStudy) { StudyWorkspaceScreen(store: store) }
         .sheet(isPresented: $showingFiles) { StudyFilesScreen(owner: fileOwner, downloads: store.downloads) }
         .sheet(isPresented: $showingEditor) {
             HomeworkEditor(store: store, date: store.prefs.clock.day(Date()))

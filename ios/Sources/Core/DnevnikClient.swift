@@ -213,6 +213,23 @@ actor DnevnikClient {
         return result.sorted { $0.date > $1.date }
     }
 
+    func teachers(_ account: Account, _ token: String) async throws -> [String] {
+        let response = try await fetch("Преподаватели", "edu-groups/\(account.groupId)/teachers", token)
+        return try rows(response, "teachers").map { person in
+            let full = [person.text("lastName"), person.text("firstName"), person.text("middleName")].filter { !$0.isEmpty }.joined(separator: " ")
+            return full.isEmpty ? person.text("shortName") : full
+        }.filter { !$0.isEmpty }
+    }
+
+    func topic(_ lesson: Lesson, _ token: String) async throws -> String? {
+        guard !lesson.id.isEmpty, lesson.id.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        let raw = try await fetch("Тема занятия", "lessons/\(lesson.id)", token)
+        return responseRecord(raw, keys: ["lesson"]).flatMap { item in
+            let topic = item.text("topic", "lessonTopic", "title")
+            return topic.isEmpty || topic == lesson.name ? nil : topic
+        }
+    }
+
     func periods(_ account: Account, _ clock: StudyClock, _ token: String) async throws -> [ReportingPeriod] {
         let reply = try await fetch("Учебные периоды", "edu-groups/\(account.groupId)/reporting-periods", token)
         return try rows(reply, "reportingPeriods").compactMap { item in
@@ -378,6 +395,7 @@ func normalizeLesson(_ raw: Record, _ day: Record, _ bells: [Record], _ clock: S
             .filter { !$0.isEmpty }.joined(separator: " ") : name
     }
     let room = raw.text("place", "room")
+    let topic = raw.text("topic", "lessonTopic", "title")
     return Lesson(id: raw.identifier, date: date, number: number, name: name.isEmpty ? "Предмет не указан" : name,
                   start: clocks(raw.text("startTime", "start")).first ?? hours.first ?? fallback.first ?? "",
                   end: clocks(raw.text("endTime", "finish")).first ?? hours.dropFirst().first ?? fallback.dropFirst().first ?? "",
@@ -385,7 +403,8 @@ func normalizeLesson(_ raw: Record, _ day: Record, _ bells: [Record], _ clock: S
                   teacher: teachers.isEmpty ? raw.text("teacherName") : teachers.joined(separator: ", "),
                   cancelled: ["cancelled", "canceled"].contains(raw.text("status").lowercased()) ||
                       raw["isCancelled"] as? Bool == true || raw["isCanceled"] as? Bool == true,
-                  teacherIds: teacherIds.isEmpty ? nil : teacherIds.joined(separator: ","))
+                  teacherIds: teacherIds.isEmpty ? nil : teacherIds.joined(separator: ","),
+                  topic: topic.isEmpty || topic == name ? nil : topic)
 }
 func normalizeHomework(_ raw: Record, _ pack: Record) -> Homework {
     let lesson = pack.array("lessons").first { $0.identifier == raw.id("lesson_str", "lesson") }

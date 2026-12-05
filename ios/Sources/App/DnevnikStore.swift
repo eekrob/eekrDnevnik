@@ -234,6 +234,30 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         offline = (error as? ApiFailure).map { [0, 429].contains($0.status) || $0.status >= 500 } ?? false
     }
 
+    func loadDirectory() async throws {
+        guard let account, !account.groupId.isEmpty, let token = Keychain.token(account.id) else { return }
+        let id = generation
+        let teachers = try await api.teachers(account, token)
+        guard generation == id else { throw CancellationError() }
+        edit { $0.directory = teachers }
+    }
+
+    func loadTopic(_ lesson: Lesson) async throws -> String? {
+        guard let account, let token = Keychain.token(account.id) else { return nil }
+        let id = generation
+        let topic = try await api.topic(lesson, token)
+        guard generation == id else { throw CancellationError() }
+        if let topic {
+            edit { data in
+                let week = prefs.clock.monday(lesson.date)
+                if let index = data.weeks[week]?.rows.firstIndex(where: { $0.id == lesson.id }) {
+                    data.weeks[week]?.rows[index].topic = topic
+                }
+            }
+        }
+        return topic
+    }
+
     func loadPeriods() async throws {
         guard let account, !account.groupId.isEmpty, let token = Keychain.token(account.id) else { return }
         let id = generation

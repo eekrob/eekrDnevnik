@@ -22,7 +22,7 @@ import kotlin.math.ceil
 @Serializable data class Lesson(
     val id: String, val date: String, val number: Int, val name: String, val start: String = "",
     val end: String = "", val room: String = "", val teacher: String = "", val cancelled: Boolean = false,
-    val teacherIds: String? = null
+    val teacherIds: String? = null, val topic: String? = null
 ) {
     fun startAt(zone: ZoneId) = timeAt(start, zone)
     fun endAt(zone: ZoneId) = timeAt(end, zone)
@@ -50,12 +50,30 @@ import kotlin.math.ceil
     val marks: List<Grade>? = null, val final: List<Grade>? = null,
     val attendance: Map<String, Int>? = null, val ranks: List<GroupRank>? = null
 )
+@Serializable data class ScheduleAppearance(val anchor: String = "", val odd: Boolean = true, val colors: Map<String, String> = emptyMap()) {
+    fun weekLabel(date: LocalDate): String? {
+        val fixed = runCatching { LocalDate.parse(anchor) }.getOrNull() ?: return null
+        val weeks = java.time.temporal.ChronoUnit.WEEKS.between(monday(fixed), monday(date))
+        return if ((weeks % 2L == 0L) == odd) "Нечётная неделя" else "Чётная неделя"
+    }
+}
+@Serializable data class StudyEntryItem(
+    val title: String, val detail: String = "", val id: String = java.util.UUID.randomUUID().toString(),
+    val done: Boolean = false, val count: Int = 0, val target: Int = 0, val deadline: Long? = null
+)
+@Serializable data class StudyWorkspace(
+    val notebook: List<StudyEntryItem> = emptyList(), val checklists: Map<String, List<StudyEntryItem>> = emptyMap(),
+    val reminders: List<StudyEntryItem> = emptyList(), val goals: List<StudyEntryItem> = emptyList(),
+    val flashcards: List<StudyEntryItem> = emptyList(), val timerEnd: Long? = null
+)
 @Serializable data class Snapshot(
     val weeks: Map<String, Week> = emptyMap(), val grades: List<Grade> = emptyList(),
     val homework: List<Homework> = emptyList(), val changes: List<Change> = emptyList(),
     val notes: Map<String, String> = emptyMap(), val done: Set<String> = emptySet(),
     val localTasks: List<Homework> = emptyList(), val lastSync: Long = 0, val optionalSync: Long = 0,
-    val reportingPeriods: List<ReportingPeriod> = emptyList(), val analytics: Map<String, PeriodAnalytics> = emptyMap()
+    val reportingPeriods: List<ReportingPeriod> = emptyList(), val analytics: Map<String, PeriodAnalytics> = emptyMap(),
+    val scheduleAppearance: ScheduleAppearance = ScheduleAppearance(), val directory: List<String> = emptyList(),
+    val study: StudyWorkspace = StudyWorkspace()
 ) {
     val lessons get() = weeks.values.flatMap(Week::rows).sortedWith(lessonOrder)
     val tasks get() = (homework + localTasks).sortedBy(Homework::date)

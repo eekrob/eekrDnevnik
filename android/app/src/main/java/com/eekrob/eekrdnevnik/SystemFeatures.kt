@@ -162,6 +162,10 @@ object Notifications {
             val deadline = runCatching { LocalDate.parse(task.date).atTime(18, 0).atZone(zone).toInstant() }.getOrNull()
             enqueue(task.id, deadline, "homework")
         }
+        state.data.study.reminders.forEach { reminder ->
+            enqueue(reminder.id, reminder.deadline?.let(Instant::ofEpochMilli), "personal")
+        }
+        enqueue("timer", state.data.study.timerEnd?.let(Instant::ofEpochMilli), "timer")
     }
 
     fun schedulePeriodic(context: Context) {
@@ -205,6 +209,13 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
             state.data.tasks.firstOrNull { it.id == id && it.id !in state.data.done }?.let {
                 Notifications.notice(applicationContext, "due-$id".hashCode(), "Срок задания", it.subject, "homework", state.prefs.quiet)
             }
+        } else if (kind == "personal") {
+            state.data.study.reminders.firstOrNull { it.id == id && it.deadline == at }?.let {
+                Notifications.notice(applicationContext, "personal-$id".hashCode(), "Учебное напоминание", it.title, "homework", state.prefs.quiet)
+            }
+        } else if (kind == "timer") {
+            if (state.data.study.timerEnd == at) Notifications.notice(applicationContext, "homework-timer".hashCode(),
+                "Таймер задания", "Время вышло", "homework", state.prefs.quiet)
         } else {
             val lesson = state.data.lessons.firstOrNull { it.id == id && !it.cancelled } ?: return Result.success()
             val zone = state.prefs.zoneId()

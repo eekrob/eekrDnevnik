@@ -67,6 +67,12 @@ enum StudyNotifications {
         for task in snapshot.tasks where !snapshot.done.contains(task.id) {
             if let deadline = clock.at(task.date, "18:00") { events.append(("homework-\(task.id)", "Срок задания", deadline, task.subject)) }
         }
+        if let study = snapshot.study {
+            for reminder in study.reminders {
+                if let at = reminder.deadline { events.append(("personal-\(reminder.id)", "Учебное напоминание", at, reminder.title)) }
+            }
+            if let end = study.timerEnd { events.append(("timer", "Таймер задания", end, "Время вышло")) }
+        }
         for event in events.filter({ $0.2 > now }).sorted(by: { $0.2 < $1.2 }).prefix(55) {
             let content = UNMutableNotificationContent()
             content.title = event.1

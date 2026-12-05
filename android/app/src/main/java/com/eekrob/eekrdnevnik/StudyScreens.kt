@@ -90,6 +90,7 @@ import java.time.LocalDate
     var grouping by remember { mutableStateOf("По сроку") }
     var add by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
+    var showStudy by remember { mutableStateOf(false) }
     val owner = state.account?.id ?: if (state.manual) "manual" else "demo"
     var name by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
@@ -111,6 +112,7 @@ import java.time.LocalDate
                 EekrMenu(grouping, listOf("По сроку", "По предмету"), { it }) { grouping = it }
             }
             EekrButton("Добавить своё задание", primary = true) { add = true }
+            EekrButton("eekr Study · План и материалы для учёбы") { showStudy = true }
             EekrButton("eekr Files · Учебные материалы") { showFiles = true }
         }
         if (groups.isEmpty()) item { EekrEmpty("Заданий нет") }
@@ -135,6 +137,7 @@ import java.time.LocalDate
             }
         }
     }
+    if (showStudy) StudyWorkspaceDialog(state) { showStudy = false }
     if (showFiles) StudyFilesDialog(owner, store.downloads) { showFiles = false }
     if (add) AlertDialog(onDismissRequest = { add = false }, title = { Text("Новое задание") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

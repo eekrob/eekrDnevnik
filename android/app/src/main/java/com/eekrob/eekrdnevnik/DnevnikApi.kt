@@ -212,6 +212,20 @@ class DnevnikApi(
         }.distinctBy(Grade::id).sortedByDescending(Grade::date)
     }
 
+    suspend fun teachers(account: Account, token: String): List<String> {
+        val raw = fetch("Преподаватели", "edu-groups/${account.groupId}/teachers", token)
+        return parseRows("Преподаватели", raw, "teachers").map { person ->
+            listOf(person.text("lastName"), person.text("firstName"), person.text("middleName")).filter(String::isNotBlank)
+                .joinToString(" ").ifBlank { person.text("shortName") }
+        }.filter(String::isNotBlank)
+    }
+
+    suspend fun topic(lesson: Lesson, token: String): String? {
+        if (!lesson.id.matches(Regex("[0-9]+"))) return null
+        val raw = fetch("Тема занятия", "lessons/${lesson.id}", token).responseRecord("lesson")
+        return raw?.text("topic", "lessonTopic", "title")?.takeIf { it.isNotBlank() && it != lesson.name }
+    }
+
     suspend fun periods(account: Account, token: String): List<ReportingPeriod> {
         val raw = fetch("Учебные периоды", "edu-groups/${account.groupId}/reporting-periods", token)
         return parseRows("Учебные периоды", raw, "reportingPeriods").mapNotNull { item ->
@@ -378,9 +392,9 @@ internal fun normalizeLesson(row: JSONObject, day: JSONObject, bells: List<JSONO
     val subject = day.array("subjects").firstOrNull { it.id() == row.identifier("subjectId_str", "subjectId", "subject_str", "subject") }
     val teacherIds = (row.optJSONArray("teachers_str") ?: row.optJSONArray("teachers"))?.strings().orEmpty().sorted()
     val teachers = day.array("teachers").associateBy { it.id() }
-    return Lesson(id, date, number,
-        row.optJSONObject("subject")?.text("name")?.takeIf(String::isNotBlank) ?: subject?.text("name")
-            ?: row.text("subjectName", "title").ifBlank { "Предмет не указан" },
+    val name = row.optJSONObject("subject")?.text("name")?.takeIf(String::isNotBlank) ?: subject?.text("name")
+        ?: row.text("subjectName", "title").ifBlank { "Предмет не указан" }
+    return Lesson(id, date, number, name,
         clocks(row.text("startTime", "start")).firstOrNull() ?: hours.getOrNull(0) ?: fallback?.first.orEmpty(),
         clocks(row.text("endTime", "finishTime", "finish", "end")).firstOrNull() ?: hours.getOrNull(1) ?: fallback?.second.orEmpty(),
         row.text("place", "room").ifBlank { row.optJSONObject("classroom")?.text("name").orEmpty() },
@@ -388,7 +402,7 @@ internal fun normalizeLesson(row: JSONObject, day: JSONObject, bells: List<JSONO
             t.text("shortName").ifBlank { listOf(t.text("lastName"), t.text("firstName"), t.text("middleName")).filter(String::isNotBlank).joinToString(" ") }
         }?.takeIf(String::isNotBlank) ?: "" }.trim(' ', ',').ifBlank { row.text("teacherName") },
         row.text("status").lowercase() in setOf("cancelled", "canceled") ||
-            row.optBoolean("isCancelled") || row.optBoolean("isCanceled"), teacherIds.takeIf(List<String>::isNotEmpty)?.joinToString(","))
+            row.optBoolean("isCancelled") || row.optBoolean("isCanceled"), teacherIds.takeIf(List<String>::isNotEmpty)?.joinToString(","), topic = row.text("topic", "lessonTopic", "title").takeIf { it.isNotBlank() && it != name })
 }
 
 internal fun normalizeHomework(row: JSONObject, pack: JSONObject): Homework {

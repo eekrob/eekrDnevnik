@@ -24,6 +24,7 @@ struct Lesson: Codable, Identifiable, Hashable, Sendable {
     var teacher = ""
     var cancelled = false
     var teacherIds: String? = nil
+    var topic: String? = nil
     var details: String {
         let time = [start, end].filter { !$0.isEmpty }.joined(separator: "–")
         return [time, room, teacher].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -87,6 +88,39 @@ struct PeriodAnalytics: Codable, Sendable {
     var ranks: [GroupRank]?
 }
 
+struct ScheduleAppearance: Codable, Sendable {
+    var anchor = ""
+    var odd = true
+    var colors = [String: String]()
+
+    func weekLabel(_ day: String, _ clock: StudyClock) -> String? {
+        guard let start = clock.at(clock.monday(anchor), "12:00"), let end = clock.at(clock.monday(day), "12:00") else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = clock.zone
+        let weeks = (calendar.dateComponents([.day], from: start, to: end).day ?? 0) / 7
+        return (weeks.isMultiple(of: 2) == odd) ? "Нечётная неделя" : "Чётная неделя"
+    }
+}
+
+struct StudyEntryItem: Codable, Identifiable, Sendable {
+    var id = UUID().uuidString
+    var title: String
+    var detail = ""
+    var done = false
+    var count = 0
+    var target = 0
+    var deadline: Date?
+}
+
+struct StudyWorkspace: Codable, Sendable {
+    var notebook = [StudyEntryItem]()
+    var checklists = [String: [StudyEntryItem]]()
+    var reminders = [StudyEntryItem]()
+    var goals = [StudyEntryItem]()
+    var flashcards = [StudyEntryItem]()
+    var timerEnd: Date?
+}
+
 struct Snapshot: Codable, Sendable {
     var weeks = [String: StudyWeek]()
     var grades = [Grade]()
@@ -99,6 +133,9 @@ struct Snapshot: Codable, Sendable {
     var optionalSync: Int64 = 0
     var reportingPeriods: [ReportingPeriod]?
     var analytics: [String: PeriodAnalytics]?
+    var scheduleAppearance: ScheduleAppearance?
+    var directory: [String]?
+    var study: StudyWorkspace?
     var lessons: [Lesson] { weeks.values.flatMap(\.rows).sorted(by: lessonOrder) }
     var tasks: [Homework] { (homework + localTasks).sorted { $0.date < $1.date } }
 }

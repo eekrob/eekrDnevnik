@@ -221,7 +221,7 @@ class MainActivity : FragmentActivity() {
                         icon = { Icon(tab.icon, contentDescription = null, modifier = Modifier.size(23.dp)) },
                         label = { Text(tab.title, fontSize = 10.sp, maxLines = 1) },
                         colors = ShortNavigationBarItemDefaults.colors(selectedIconColor = p.accent, selectedTextColor = p.text,
-                            indicatorColor = p.raised, unselectedIconColor = p.muted, unselectedTextColor = p.muted)
+                            selectedIndicatorColor = p.raised, unselectedIconColor = p.muted, unselectedTextColor = p.muted)
                     )
                 }
             }
@@ -322,13 +322,14 @@ class MainActivity : FragmentActivity() {
         var query by remember { mutableStateOf("") }
         var filter by remember { mutableStateOf("Все") }
         var selected by remember { mutableStateOf<Lesson?>(null) }
+        var options by remember { mutableStateOf(false) }
         var newLesson by remember { mutableStateOf(false) }
         var editing by remember { mutableStateOf<Lesson?>(null) }
         val from = when (scope) { "Неделя" -> monday(date); "Месяц" -> date.withDayOfMonth(1); else -> date }
         val end = when (scope) { "Неделя" -> from.plusDays(6); "Месяц" -> from.plusMonths(1).minusDays(1); else -> from }
         val rows = state.data.lessons.filter {
             it.date in from.toString()..end.toString() &&
-                (query.isBlank() || listOf(it.name, it.teacher, it.room).any { text -> text.contains(query, true) }) &&
+                (query.isBlank() || listOf(it.name, it.teacher, it.room, it.topic.orEmpty()).any { text -> text.contains(query, true) }) &&
                 (filter == "Все" || it.cancelled == (filter == "Отменённые"))
         }
         LaunchedEffect(from, scope, state.account?.cacheKey) {
@@ -337,6 +338,8 @@ class MainActivity : FragmentActivity() {
         Pages {
             item {
                 Text("Расписание", style = MaterialTheme.typography.titleLarge)
+                EekrButton("eekr Schedule · Настройки и преподаватели") { options = true }
+                state.data.scheduleAppearance.weekLabel(from)?.let { Caption(it) }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     EekrMenu(scope, listOf("Сегодня", "Завтра", "Неделя", "Месяц", "Дата"), { it }) {
                         scope = it
@@ -373,7 +376,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 Caption(if (from == end) from.toString() else "$from — $end")
-                EekrField(query, { query = it }, "Предмет, преподаватель или кабинет")
+                EekrField(query, { query = it }, "Предмет, тема, преподаватель или кабинет")
                 EekrMenu(filter, listOf("Все", "Действующие", "Отменённые"), { it }) { filter = it }
                 if (state.manual) EekrButton("Добавить занятие", primary = true) { newLesson = true }
             }
@@ -388,15 +391,25 @@ class MainActivity : FragmentActivity() {
             rows.groupBy(Lesson::date).forEach { (day, lessons) ->
                 item { Caption(day, Eekr.current.accent) }
                 items(lessons, key = { "$day-${it.id}" }) { lesson ->
-                    LessonCard(lesson, if (state.prefs.pairs) "Пара" else "Урок") { selected = lesson }
+                    LessonCard(lesson, if (state.prefs.pairs) "Пара" else "Урок", state.data.scheduleAppearance.colors[lesson.name]) { selected = lesson }
                 }
             }
         }
+        if (options) ScheduleOptionsDialog(state, date) { options = false }
         selected?.let { lesson ->
+            var topic by remember(lesson.id) { mutableStateOf(lesson.topic) }
+            LaunchedEffect(lesson.id) {
+                if (topic == null) {
+                    try { topic = dnevnik.loadTopic(lesson) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: ApiFailure) {}
+                }
+            }
             var note by remember(lesson.id) { mutableStateOf(state.data.notes[lesson.id].orEmpty()) }
             AlertDialog(onDismissRequest = { selected = null }, title = { Text(lesson.name) }, text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${lesson.date} · №${lesson.number} · ${lesson.details}")
+                    topic?.let { Caption("Тема занятия"); Text(it) }
                     EekrField(note, { note = it }, "Личная заметка", multiline = true)
                     if (!lesson.cancelled && lesson.start.isNotBlank() && lesson.end.isNotBlank())
                         EekrButton("Добавить в календарь") { calendar(lesson, state.prefs.zoneId()) }
@@ -622,9 +635,13 @@ val destinations = listOf(Destination("home", "Главная", Icons.Outlined.H
         verticalArrangement = Arrangement.spacedBy(p.spacing.dp), content = content)
 }
 
-@Composable fun LessonCard(lesson: Lesson, terminology: String, click: () -> Unit = {}) {
+@Composable fun LessonCard(lesson: Lesson, terminology: String, color: String? = null, click: () -> Unit = {}) {
     EekrCard(Modifier.clickable(onClick = click)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            color?.let {
+                Surface(Modifier.size(9.dp), shape = androidx.compose.foundation.shape.CircleShape,
+                    color = androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor("#$it"))) {}
+            }
             Caption("$terminology ${lesson.number}", Eekr.current.accent)
             if (lesson.cancelled) Caption("Отм.", Eekr.current.error)
         }
