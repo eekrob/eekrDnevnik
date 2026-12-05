@@ -26,8 +26,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -188,6 +190,7 @@ class MainActivity : FragmentActivity() {
 
     @Composable private fun Shell(state: AppState, page: String) {
         val p = Eekr.current
+        val navigationLabelSize = if (LocalConfiguration.current.screenWidthDp < 360) 9.sp else 10.sp
         var searching by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = p.inset.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -221,7 +224,7 @@ class MainActivity : FragmentActivity() {
                             route.value = tab.id
                         },
                         icon = { Icon(tab.icon, contentDescription = null, modifier = Modifier.size(23.dp)) },
-                        label = { Text(tab.title, fontSize = 10.sp, maxLines = 1) },
+                        label = { Text(tab.title, fontSize = navigationLabelSize, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         colors = ShortNavigationBarItemDefaults.colors(selectedIconColor = p.accent, selectedTextColor = p.text,
                             selectedIndicatorColor = p.raised, unselectedIconColor = p.muted, unselectedTextColor = p.muted)
                     )
