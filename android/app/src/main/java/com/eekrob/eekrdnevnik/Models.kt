@@ -154,8 +154,8 @@ fun average(grades: List<Grade>): Double? {
     val numeric = grades.filter(Grade::included).mapNotNull { grade ->
         grade.value.toIntOrNull()?.takeIf { it in 1..5 }?.let { it to (grade.weight?.takeIf { w -> w > 0 && w.isFinite() } ?: 1.0) }
     }
-    if (numeric.isEmpty()) return null
-    return numeric.sumOf { (mark, weight) -> mark * weight } / numeric.sumOf { it.second }
+    val scale = numeric.maxOfOrNull { it.second } ?: return null
+    return numeric.sumOf { (mark, weight) -> mark * (weight / scale) } / numeric.sumOf { it.second / scale }
 }
 
 fun pageCount(size: Int, capacity: Int): Int = maxOf(1, (size + capacity - 1) / capacity)

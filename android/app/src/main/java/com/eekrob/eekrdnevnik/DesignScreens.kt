@@ -104,8 +104,9 @@ import androidx.compose.ui.unit.dp
 fun AlternateAppIconMenu() {
     val context = LocalContext.current
     val manager = context.packageManager
-    val standard = android.content.ComponentName(context, MainActivity::class.java.name.substringBeforeLast('.') + ".LauncherDefault")
-    val midnight = android.content.ComponentName(context, MainActivity::class.java.name.substringBeforeLast('.') + ".LauncherMidnight")
+    val launcherPackage = MainActivity::class.java.name.substringBeforeLast('.')
+    val standard = android.content.ComponentName(context, "$launcherPackage.LauncherDefault")
+    val midnight = android.content.ComponentName(context, "$launcherPackage.LauncherMidnight")
     val choices = linkedMapOf("Фирменный значок" to standard, "Midnight" to midnight)
     var selected by remember {
         mutableStateOf(if (manager.getComponentEnabledSetting(midnight) == android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED) "Midnight" else "Фирменный значок")
@@ -117,8 +118,17 @@ fun AlternateAppIconMenu() {
             val previous = choices.getValue(selected)
             val flag = android.content.pm.PackageManager.DONT_KILL_APP
             failed = runCatching {
-                manager.setComponentEnabledSetting(next, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED, flag)
-                manager.setComponentEnabledSetting(previous, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, flag)
+                val enabled = android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                val disabled = android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    manager.setComponentEnabledSettings(listOf(
+                        android.content.pm.PackageManager.ComponentEnabledSetting(next, enabled, flag),
+                        android.content.pm.PackageManager.ComponentEnabledSetting(previous, disabled, flag)
+                    ))
+                } else {
+                    manager.setComponentEnabledSetting(next, enabled, flag)
+                    manager.setComponentEnabledSetting(previous, disabled, flag)
+                }
                 selected = name
             }.isFailure
         }

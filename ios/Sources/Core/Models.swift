@@ -265,8 +265,9 @@ func average(_ grades: [Grade]) -> Double? {
         let weight = mark.weight.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? 1
         return (Double(value), weight)
     }
-    guard !numbers.isEmpty else { return nil }
-    return numbers.reduce(0) { $0 + $1.0 * $1.1 } / numbers.reduce(0) { $0 + $1.1 }
+    guard let scale = numbers.map({ $0.1 }).max() else { return nil }
+    return numbers.reduce(0) { $0 + $1.0 * ($1.1 / scale) } /
+        numbers.reduce(0) { $0 + $1.1 / scale }
 }
 func pageCount(_ count: Int, _ capacity: Int) -> Int { max(1, (count + capacity - 1) / capacity) }
 func pageOf<T>(_ list: [T], _ page: Int, _ capacity: Int) -> [T] {

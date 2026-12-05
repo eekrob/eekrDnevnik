@@ -340,13 +340,13 @@ class MainActivity : FragmentActivity() {
                 Text("Расписание", style = MaterialTheme.typography.titleLarge)
                 EekrButton("eekr Schedule · Настройки и преподаватели") { options = true }
                 state.data.scheduleAppearance.weekLabel(from)?.let { Caption(it) }
+                EekrMenu(scope, listOf("Сегодня", "Завтра", "Неделя", "Месяц", "Дата"), { it }) {
+                    scope = it
+                    if (it == "Сегодня") date = now
+                    if (it == "Завтра") date = now.plusDays(1)
+                    if (it == "Дата") pickDate(date) { chosen -> date = chosen }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    EekrMenu(scope, listOf("Сегодня", "Завтра", "Неделя", "Месяц", "Дата"), { it }) {
-                        scope = it
-                        if (it == "Сегодня") date = now
-                        if (it == "Завтра") date = now.plusDays(1)
-                        if (it == "Дата") pickDate(date) { chosen -> date = chosen }
-                    }
                     if (scope in listOf("Неделя", "Месяц")) {
                         IconButton({ date = if (scope == "Неделя") date.minusWeeks(1) else date.minusMonths(1) }) { Icon(Icons.Outlined.ChevronLeft, "Назад") }
                         IconButton({ date = if (scope == "Неделя") date.plusWeeks(1) else date.plusMonths(1) }) { Icon(Icons.Outlined.ChevronRight, "Вперёд") }

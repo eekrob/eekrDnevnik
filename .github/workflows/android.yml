@@ -82,6 +82,26 @@ jobs:
           name: eekrDnevnik-Android
           path: out/android/
           if-no-files-found: error
+      - name: Enable hardware acceleration for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify the Android 8 app in portrait and landscape
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        timeout-minutes: 14
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash scripts/android-smoke.sh out/android/eekrDnevnik-debug.apk
+      - name: Upload Android smoke screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: eekrDnevnik-Android-Screenshots
+          path: out/android-screenshots/
+          if-no-files-found: error
       - name: Upload test and lint reports
         if: always()
         uses: actions/upload-artifact@v4

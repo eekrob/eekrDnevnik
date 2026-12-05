@@ -63,7 +63,7 @@ import java.time.LocalDate
             EekrCard {
                 Text("Калькулятор оценок", style = MaterialTheme.typography.titleMedium)
                 EekrField(target, { target = it }, "Желаемый средний балл")
-                average(rows)?.let { Caption("Оценка при округлении текущего среднего: ${kotlin.math.round(it).toInt()}") }
+                average(rows)?.let { Caption("Оценка при округлении текущего среднего: ${kotlin.math.floor(it + 0.5).toInt()}") }
                 EekrMenu(forecastGrade.toString(), (1..5).toList(), { "Оценка $it" }) { forecastGrade = it }
                 EekrField(forecastWeight, { forecastWeight = it }, "Вес будущей оценки")
                 val weight = forecastWeight.replace(',', '.').toDoubleOrNull()?.takeIf { it in 0.01..100.0 }
