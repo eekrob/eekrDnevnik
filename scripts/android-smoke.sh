@@ -58,7 +58,8 @@ find_control 'eekr Schedule · Настройки и преподаватели'
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 1
 sleep 1
-find_control 'eekr Schedule · Настройки и преподаватели' >/dev/null
+find_control 'Календарь' >/dev/null
+adb shell input swipe 630 220 630 490 400
 adb exec-out screencap -p > out/android-screenshots/schedule-landscape.png
 python3 - <<'PY'
 from pathlib import Path
