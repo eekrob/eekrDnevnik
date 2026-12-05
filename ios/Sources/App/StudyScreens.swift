@@ -93,6 +93,7 @@ struct HomeworkScreen: View {
     @State private var showingStudy = false
     private var fileOwner: String { store.account?.id ?? (store.manual ? "manual" : "demo") }
     var body: some View {
+        let owner = fileOwner
         let tasks = store.data.tasks
         let completed = store.data.done
         let visible = tasks.filter { task in
@@ -124,8 +125,8 @@ struct HomeworkScreen: View {
                         EekrCaption(task.date + (task.id.hasPrefix("local-") ? " · Личное" : ""))
                         ForEach(task.attachments.indices, id: \.self) { index in
                             let attachment = task.attachments[index]
-                            StudyAttachmentRow(file: attachment, owner: fileOwner, downloads: store.downloads) {
-                                try await store.reloadAttachment(task.id, attachment, owner: fileOwner)
+                            StudyAttachmentRow(file: attachment, owner: owner, downloads: store.downloads) {
+                                try await store.reloadAttachment(task.id, attachment, owner: owner)
                             }
                         }
                         if task.hasUnresolvedFiles && task.attachments.allSatisfy(\.downloadAvailable) {

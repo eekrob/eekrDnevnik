@@ -12,7 +12,7 @@ on:
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/release/') }}
 
 jobs:
   metadata:
@@ -22,6 +22,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
+      android_version_code: ${{ steps.version.outputs.android_version_code }}
       source_ref: ${{ steps.version.outputs.source_ref }}
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +45,10 @@ jobs:
           echo "source_ref=$source_ref" >> "$GITHUB_OUTPUT"
           echo "tag=$EEKR_TAG" >> "$GITHUB_OUTPUT"
           echo "version=${EEKR_TAG#v}" >> "$GITHUB_OUTPUT"
+          IFS=. read -r major minor patch <<<"${EEKR_TAG#v}"
+          (( 10#$major <= 2099 && 10#$minor <= 999 && 10#$patch <= 999 ))
+          android_version_code=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))
+          echo "android_version_code=$android_version_code" >> "$GITHUB_OUTPUT"
   android:
     needs: metadata
     permissions:
@@ -51,6 +56,7 @@ jobs:
     uses: ./.github/workflows/android.yml
     with:
       version: ${{ needs.metadata.outputs.version }}
+      version_code: ${{ needs.metadata.outputs.android_version_code }}
       source_ref: ${{ needs.metadata.outputs.source_ref }}
     secrets: inherit
   ios:
@@ -87,7 +93,11 @@ jobs:
         run: |
           set -euo pipefail
           flags=()
+          prerelease=false
           source_ref="$EEKR_SOURCE"
+          if [[ "$GITHUB_REF" == "refs/heads/release/$EEKR_TAG" && "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)" == "$source_ref" ]]
+          fi
           if gh release view "$EEKR_TAG" --json tagName >/dev/null 2>&1; then
             echo "Release already published"
             exit 0
@@ -103,7 +113,7 @@ jobs:
           else
             ios_package=out/ios-release/eekrDnevnik-unsigned.ipa
             ios='IPA требует подписи для приложения и виджета перед установкой.'
-            flags+=(--prerelease)
+            prerelease=true
           fi
           if [[ -s out/android-release/eekrDnevnik.apk ]]; then
             android_package=out/android-release/eekrDnevnik.apk
@@ -111,8 +121,9 @@ jobs:
           else
             android_package=out/android-release/eekrDnevnik-debug.apk
             android='APK подписан ключом тестовой сборки. Для обновления уже установленной версии Android требует тот же ключ.'
-            flags+=(--prerelease)
+            prerelease=true
           fi
+          if $prerelease; then flags+=(--prerelease); fi
           for package in "$android_package" "$ios_package"; do
             test -s "$package"
             unzip -tq "$package" >/dev/null
