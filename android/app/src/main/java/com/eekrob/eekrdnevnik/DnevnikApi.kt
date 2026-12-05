@@ -191,7 +191,10 @@ class DnevnikApi(
 
     suspend fun grades(account: Account, date: LocalDate, lessons: List<Lesson>, token: String): List<Grade> {
         if (account.person.isBlank()) return emptyList()
-        val start = date.minusDays(29)
+        return grades(account, date.minusDays(29).toString(), date.toString(), lessons, token)
+    }
+
+    private suspend fun grades(account: Account, start: String, date: String, lessons: List<Lesson>, token: String): List<Grade> {
         val raw = parseRows("Оценки", fetch("Оценки", "persons/${account.person}/edu-groups/${account.groupId}/marks/$start/${date}T23:59:59", token), "marks")
         val known = lessons.associate { it.id to it.name }.toMutableMap()
         if (raw.any { it.optJSONObject("subject")?.text("name").isNullOrBlank() && it.identifier("lesson_str", "lesson") !in known }) {
@@ -207,6 +210,81 @@ class DnevnikApi(
                     ?: known[mark.identifier("lesson_str", "lesson")] ?: "Предмет не указан", value, mark.text("date"),
                 mark.optDouble("weight").takeIf { it.isFinite() && it > 0 }, mark.opt("use_avg_calc") != false)
         }.distinctBy(Grade::id).sortedByDescending(Grade::date)
+    }
+
+    suspend fun periods(account: Account, token: String): List<ReportingPeriod> {
+        val raw = fetch("Учебные периоды", "edu-groups/${account.groupId}/reporting-periods", token)
+        return parseRows("Учебные периоды", raw, "reportingPeriods").mapNotNull { item ->
+            val start = item.text("start").take(10)
+            val end = item.text("finish").take(10)
+            if (item.id().isBlank() || start > end ||
+                runCatching { LocalDate.parse(start); LocalDate.parse(end) }.isFailure) null
+            else ReportingPeriod(item.id(), item.text("name").ifBlank { "$start — $end" }, start, end)
+        }.distinctBy(ReportingPeriod::id).sortedWith(compareBy(ReportingPeriod::start, ReportingPeriod::end, ReportingPeriod::id))
+    }
+
+    suspend fun analytics(account: Account, period: ReportingPeriod, date: String, lessons: List<Lesson>, token: String): PeriodAnalytics = coroutineScope {
+        val end = minOf(date, period.end)
+        if (end < period.start) return@coroutineScope PeriodAnalytics()
+        val grades = async { limited { grades(account, period.start, end, lessons, token) } }
+        val final = async { limited { finalGrades(account, period, token) } }
+        val attendance = async { limited { attendance(account, period.start, end, lessons, token) } }
+        val ranks = async { limited { ranks(account, period.id, end, token) } }
+        PeriodAnalytics(grades.await(), final.await(), attendance.await(), ranks.await())
+    }
+
+    private suspend fun <T> limited(operation: suspend () -> T): T? = try { operation() }
+        catch (failure: ApiFailure) { if (failure.status in listOf(403, 404, 422)) null else throw failure }
+
+    private suspend fun finalGrades(account: Account, period: ReportingPeriod, token: String): List<Grade> {
+        val raw = fetch("Итоговые оценки", "persons/${account.person}/edu-groups/${account.groupId}/allfinalmarks", token)
+        val pack = (raw as? JSONObject)?.takeIf { it.optJSONArray("marks") != null && it.optJSONArray("works") != null }
+            ?: throw ApiFailure(422, "Итоговые оценки")
+        val works = pack.array("works").filter { it.id().isNotBlank() }.associateBy { it.id() }
+        val names = pack.array("subjects").associate { it.id() to it.text("name") }
+        return pack.array("marks").mapNotNull { mark ->
+            val value = mark.text("value", "textValue")
+            val work = works[mark.identifier("work_str", "work")] ?: return@mapNotNull null
+            val date = mark.text("date").take(10)
+            val assigned = work.identifier("reportingPeriodId_str", "reportingPeriodId", "reportingPeriod", "periodId")
+            val belongs = if (assigned.isBlank()) date in period.start..period.end else assigned == period.id
+            if (value.isBlank() || !belongs) null else
+                Grade(mark.id(), names[work.identifier("subjectId_str", "subjectId", "subject")] ?: "Предмет не указан", value, date)
+        }
+    }
+
+    private suspend fun attendance(account: Account, start: String, end: String, lessons: List<Lesson>, token: String): Map<String, Int> {
+        val raw = fetch("Посещаемость", "persons/${account.person}/lesson-log-entries?startDate=$start&endDate=${end}T23:59:59", token)
+        val pack = (raw as? JSONObject)?.takeIf { it.optJSONArray("logEntries") != null }
+            ?: throw ApiFailure(422, "Посещаемость")
+        val ids = lessons.filter { it.date in start..end }.map(Lesson::id).toSet() +
+            pack.array("lessons").filter { it.identifier("group_str", "group") == account.groupId }.map { it.id() }
+        return pack.array("logEntries").filter { it.identifier("lesson_str", "lesson") in ids }
+            .map { it.text("status") }.filter(String::isNotBlank).groupingBy { it }.eachCount()
+    }
+
+    private suspend fun ranks(account: Account, period: String, date: String, token: String): List<GroupRank> {
+        val raw = fetch("Рейтинг группы", "edu-groups/${account.groupId}/reporting-periods/$period/avg-marks/$date", token)
+        val people = parseRows("Рейтинг группы", raw, "averages")
+        val subjects = optionalRows("Предметы группы", "edu-groups/${account.groupId}/subjects", token, "subjects").orEmpty()
+        val names = subjects.associate { it.id() to it.text("name") }
+        val scores = mutableMapOf<String, MutableMap<String, Double>>()
+        for (person in people) {
+            val id = person.identifier("person_str", "person")
+            if (id.isBlank()) continue
+            for (mark in person.array("per-subject-averages")) {
+                val subject = mark.identifier("subject_str", "subject")
+                val grade = mark.text("avg-mark-value").replace(',', '.').toDoubleOrNull()
+                if (subject.isNotBlank() && grade != null && grade.isFinite()) {
+                    scores.getOrPut(subject) { mutableMapOf() }[id] = grade
+                }
+            }
+        }
+        return scores.mapNotNull { (subject, group) ->
+            val grade = group[account.person] ?: return@mapNotNull null
+            if (group.size < 2) null else GroupRank(subject, names[subject] ?: "Предмет не указан",
+                group.values.count { it > grade } + 1, group.size)
+        }.sortedBy(GroupRank::subject)
     }
 
     suspend fun homework(account: Account, date: LocalDate, token: String): List<Homework>? {

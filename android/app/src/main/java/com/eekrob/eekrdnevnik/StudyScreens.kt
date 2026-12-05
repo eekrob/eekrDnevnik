@@ -19,6 +19,9 @@ import java.time.LocalDate
     var subject by remember { mutableStateOf("Все предметы") }
     var span by remember { mutableIntStateOf(30) }
     var target by remember { mutableStateOf("4.5") }
+    var forecastGrade by remember { mutableIntStateOf(5) }
+    var forecastWeight by remember { mutableStateOf("1") }
+    var showAnalytics by remember { mutableStateOf(false) }
     val all = state.data.grades
     val available = listOf("Все предметы") + all.map(Grade::subject).distinct().sorted()
     val rows = all.filter {
@@ -28,6 +31,7 @@ import java.time.LocalDate
     Pages {
         item {
             Text("Оценки", style = MaterialTheme.typography.titleLarge)
+            EekrButton("eekr Analytics · Учебные периоды") { showAnalytics = true }
             EekrMenu(subject, available, { it }) { subject = it }
             EekrMenu("$span дней", listOf(7, 14, 30), { "$it дней" }) { span = it }
         }
@@ -59,17 +63,22 @@ import java.time.LocalDate
             EekrCard {
                 Text("Калькулятор оценок", style = MaterialTheme.typography.titleMedium)
                 EekrField(target, { target = it }, "Желаемый средний балл")
+                average(rows)?.let { Caption("Оценка при округлении текущего среднего: ${kotlin.math.round(it).toInt()}") }
+                EekrMenu(forecastGrade.toString(), (1..5).toList(), { "Оценка $it" }) { forecastGrade = it }
+                EekrField(forecastWeight, { forecastWeight = it }, "Вес будущей оценки")
+                val weight = forecastWeight.replace(',', '.').toDoubleOrNull()?.takeIf { it in 0.01..100.0 }
                 val needed = target.replace(',', '.').toDoubleOrNull()
-                val result = needed?.takeIf { it in 1.0..5.0 }?.let { goal ->
+                val result = needed?.takeIf { it in 1.0..5.0 && weight != null }?.let { goal ->
                     (0..100).firstOrNull { count ->
-                        val future = List(count) { index -> Grade("forecast-$index", subject, "5", "") }
+                        val future = List(count) { index -> Grade("forecast-$index", subject, forecastGrade.toString(), "", weight) }
                         (average(rows + future) ?: 0.0) >= goal
                     }
                 }
-                Caption(result?.let { "Пятёрок с весом 1 для цели: $it" } ?: "Цель недостижима в пределах 100 пятёрок")
+                Caption(result?.let { "Для целевого среднего нужно оценок: $it" } ?: "Проверь средний балл, вес и выбранную оценку")
             }
         }
     }
+    if (showAnalytics) AnalyticsDialog(state) { showAnalytics = false }
 }
 
 @Composable fun HomeworkScreen(state: AppState) {
@@ -118,7 +127,7 @@ import java.time.LocalDate
                     Text(row.text)
                     if (row.priority > 0) Caption("Приоритет", Eekr.current.warning)
                     Caption(row.date.ifBlank { "Без срока" } + if (row.id.startsWith("local-")) " · Личное" else "")
-                    row.attachments.forEach { file -> key(owner, file.url) { StudyAttachmentRow(file, owner) } }
+                    row.attachments.forEach { file -> key(owner, file.url) { StudyAttachmentRow(file, owner, store.downloads) } }
                     if (row.id.startsWith("local-")) TextButton({ scope.launch {
                         store.editData { data -> data.copy(localTasks = data.localTasks.filterNot { it.id == row.id }, done = data.done - row.id) }
                     } }) { Text("Удалить") }
@@ -126,7 +135,7 @@ import java.time.LocalDate
             }
         }
     }
-    if (showFiles) StudyFilesDialog(owner) { showFiles = false }
+    if (showFiles) StudyFilesDialog(owner, store.downloads) { showFiles = false }
     if (add) AlertDialog(onDismissRequest = { add = false }, title = { Text("Новое задание") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             EekrField(name, { name = it }, "Предмет или название")

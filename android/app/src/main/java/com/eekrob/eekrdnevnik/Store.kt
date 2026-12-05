@@ -109,6 +109,7 @@ class DnevnikApp : Application() {
 val Context.dnevnik get() = (applicationContext as DnevnikApp).store
 
 class DnevnikStore(private val context: Context) {
+    val downloads = StudyDownloads(context.applicationContext)
     private val prefsFile = context.getSharedPreferences("dnevnik", Context.MODE_PRIVATE)
     private val vault = Vault(context)
     private val database = Room.databaseBuilder(context, DnevnikDb::class.java, "eekrdnevnik.db")
@@ -191,7 +192,8 @@ class DnevnikStore(private val context: Context) {
             db.deleteAccount(id)
         }
         context.cacheDir.resolve("schedule").deleteRecursively()
-        StudyFiles.folder(context, id).deleteRecursively()
+        downloads.clear(id)
+        withContext(Dispatchers.IO) { StudyFiles.folder(context, id).deleteRecursively() }
         val active = if (mutable.value.account?.id == id) "none" else prefsFile.getString("active", "none").orEmpty()
         Notifications.stopLive(context)
         Notifications.clear(context)
@@ -321,7 +323,23 @@ class DnevnikStore(private val context: Context) {
         DnevnikWidget().updateAllSafely(context)
     }
 
-    suspend fun editData(update: (Snapshot) -> Snapshot) = lock.withLock {
+    suspend fun loadPeriods() {
+        val account = mutable.value.account?.takeIf { it.groupId.isNotBlank() } ?: return
+        val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
+        val periods = api.periods(account, token)
+        editData(account.cacheKey) { it.copy(reportingPeriods = periods) }
+    }
+
+    suspend fun loadAnalytics(period: ReportingPeriod) {
+        val current = mutable.value
+        val account = current.account?.takeIf { it.groupId.isNotBlank() && it.person.isNotBlank() } ?: return
+        val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
+        val analytics = api.analytics(account, period, LocalDate.now(current.prefs.zoneId()).toString(), current.data.lessons, token)
+        editData(account.cacheKey) { it.copy(analytics = it.analytics + (period.id to analytics)) }
+    }
+
+    suspend fun editData(expectedAccount: String? = null, update: (Snapshot) -> Snapshot) = lock.withLock {
+        if (expectedAccount != null && mutable.value.account?.cacheKey != expectedAccount) return@withLock
         val current = mutable.value
         if (!current.linked) return@withLock
         val data = update(current.data)

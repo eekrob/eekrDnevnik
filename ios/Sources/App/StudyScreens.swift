@@ -9,6 +9,9 @@ struct GradesScreen: View {
     @State private var subject = "Все предметы"
     @State private var span = 30
     @State private var target = "4,5"
+    @State private var forecastGrade = 5
+    @State private var forecastWeight = "1"
+    @State private var showAnalytics = false
     private var rows: [Grade] {
         let clock = store.prefs.clock
         let from = clock.shift(clock.day(Date()), 1 - span)
@@ -21,6 +24,7 @@ struct GradesScreen: View {
         let grouped = Dictionary(grouping: grades, by: \.subject)
         ScreenPages {
             Text("Оценки").font(EekrType.brand(23, .title))
+            Button("eekr Analytics · Учебные периоды") { showAnalytics = true }.buttonStyle(EekrButtonStyle())
             HStack {
                 EekrMenu("Предмет", value: subject) { ForEach(subjects, id: \.self) { name in Button(name) { subject = name } } }
                 EekrMenu("Период", value: "\(span) дней") { ForEach([7, 14, 30], id: \.self) { days in Button("\(days) дней") { span = days } } }
@@ -47,16 +51,24 @@ struct GradesScreen: View {
                 }
                 EekrCard {
                     Text("Калькулятор оценок").font(EekrType.brand(14))
+                    if let estimate = average(grades) {
+                        EekrCaption("Оценка при округлении текущего среднего: \(Int(estimate.rounded()))")
+                    }
                     EekrField(label: "Желаемый средний балл", value: $target).keyboardType(.decimalPad)
+                    EekrMenu("Будущая оценка", value: String(forecastGrade)) {
+                        ForEach(1...5, id: \.self) { mark in Button(String(mark)) { forecastGrade = mark } }
+                    }
+                    EekrField(label: "Вес будущей оценки", value: $forecastWeight).keyboardType(.decimalPad)
+                    let weight = Double(forecastWeight.replacingOccurrences(of: ",", with: "."))
                     let goal = Double(target.replacingOccurrences(of: ",", with: "."))
-                    if let goal, (1...5).contains(goal), let count = (0...100).first(where: { count in
-                        let later = (0..<count).map { Grade(id: "forecast-\($0)", subject: subject, value: "5", date: "") }
+                    if let goal, (1...5).contains(goal), let weight, (0.01...100).contains(weight), let count = (0...100).first(where: { count in
+                        let later = (0..<count).map { Grade(id: "forecast-\($0)", subject: subject, value: String(forecastGrade), date: "", weight: weight) }
                         return (average(grades + later) ?? 0) >= goal
-                    }) { EekrCaption("Пятёрок с весом 1 для цели: \(count)") }
-                    else { EekrCaption("Цель недостижима в пределах 100 пятёрок") }
+                    }) { EekrCaption("Для целевого среднего нужно оценок: \(count)") }
+                    else { EekrCaption("Проверь средний балл, вес и выбранную оценку") }
                 }
             }
-        }
+        }.sheet(isPresented: $showAnalytics) { AnalyticsScreen(store: store) }
     }
     private struct Distribution: Identifiable {
         let value: Int
@@ -105,7 +117,7 @@ struct HomeworkScreen: View {
                         EekrCaption(task.date + (task.id.hasPrefix("local-") ? " · Личное" : ""))
                         ForEach(task.attachments.indices, id: \.self) { index in
                             let attachment = task.attachments[index]
-                            StudyAttachmentRow(file: attachment, owner: fileOwner)
+                            StudyAttachmentRow(file: attachment, owner: fileOwner, downloads: store.downloads)
                         }
                         if task.id.hasPrefix("local-") {
                             Button("Удалить", role: .destructive) {
@@ -116,7 +128,7 @@ struct HomeworkScreen: View {
                 }
             }
         }
-        .sheet(isPresented: $showingFiles) { StudyFilesScreen(owner: fileOwner) }
+        .sheet(isPresented: $showingFiles) { StudyFilesScreen(owner: fileOwner, downloads: store.downloads) }
         .sheet(isPresented: $showingEditor) {
             HomeworkEditor(store: store, date: store.prefs.clock.day(Date()))
         }

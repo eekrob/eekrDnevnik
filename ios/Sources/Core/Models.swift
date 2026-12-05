@@ -66,6 +66,27 @@ struct Diagnostic: Codable, Sendable {
     let status: Int
     let durationMs: Int
 }
+struct ReportingPeriod: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let start: String
+    let end: String
+}
+
+struct GroupRank: Codable, Identifiable, Sendable {
+    let id: String
+    let subject: String
+    let position: Int
+    let participants: Int
+}
+
+struct PeriodAnalytics: Codable, Sendable {
+    var marks: [Grade]?
+    var final: [Grade]?
+    var attendance: [String: Int]?
+    var ranks: [GroupRank]?
+}
+
 struct Snapshot: Codable, Sendable {
     var weeks = [String: StudyWeek]()
     var grades = [Grade]()
@@ -76,6 +97,8 @@ struct Snapshot: Codable, Sendable {
     var localTasks = [Homework]()
     var lastSync: Int64 = 0
     var optionalSync: Int64 = 0
+    var reportingPeriods: [ReportingPeriod]?
+    var analytics: [String: PeriodAnalytics]?
     var lessons: [Lesson] { weeks.values.flatMap(\.rows).sorted(by: lessonOrder) }
     var tasks: [Homework] { (homework + localTasks).sorted { $0.date < $1.date } }
 }

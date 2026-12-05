@@ -186,6 +186,10 @@ actor DnevnikClient {
     func grades(_ account: Account, _ date: String, _ clock: StudyClock, _ lessons: [Lesson], _ token: String) async throws -> [Grade] {
         guard !account.person.isEmpty else { return [] }
         let begin = clock.shift(date, -29)
+        return try await grades(account, begin, date, lessons, token)
+    }
+
+    private func grades(_ account: Account, _ begin: String, _ date: String, _ lessons: [Lesson], _ token: String) async throws -> [Grade] {
         let response = try await fetch("Оценки", "persons/\(account.person)/edu-groups/\(account.groupId)/marks/\(begin)/\(date)T23:59:59", token)
         let raw = try rows(response, "marks")
         var names = Dictionary(lessons.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
@@ -207,6 +211,88 @@ actor DnevnikClient {
                          value: value, date: date, weight: Double(mark.text("weight")), included: mark["use_avg_calc"] as? Bool != false)
         }
         return result.sorted { $0.date > $1.date }
+    }
+
+    func periods(_ account: Account, _ clock: StudyClock, _ token: String) async throws -> [ReportingPeriod] {
+        let reply = try await fetch("Учебные периоды", "edu-groups/\(account.groupId)/reporting-periods", token)
+        return try rows(reply, "reportingPeriods").compactMap { item in
+            let start = String(item.text("start").prefix(10))
+            let end = String(item.text("finish").prefix(10))
+            guard !item.identifier.isEmpty, clock.at(start, "12:00") != nil, clock.at(end, "12:00") != nil, start <= end else { return nil }
+            let name = item.text("name")
+            return ReportingPeriod(id: item.identifier, name: name.isEmpty ? "\(start) — \(end)" : name, start: start, end: end)
+        }.sorted { ($0.start, $0.end, $0.id) < ($1.start, $1.end, $1.id) }
+    }
+
+    func analytics(_ account: Account, _ period: ReportingPeriod, _ date: String, _ lessons: [Lesson], _ token: String) async throws -> PeriodAnalytics {
+        let end = min(date, period.end)
+        guard end >= period.start else { return PeriodAnalytics() }
+        async let marks = limited { try await self.grades(account, period.start, end, lessons, token) }
+        async let official = limited { try await self.finalGrades(account, period, token) }
+        async let attendance = limited { try await self.attendance(account, period.start, end, lessons, token) }
+        async let ranks = limited { try await self.ranks(account, period.id, end, token) }
+        return try await PeriodAnalytics(marks: marks, final: official, attendance: attendance, ranks: ranks)
+    }
+
+    private func limited<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T? {
+        do { return try await operation() }
+        catch let failure as ApiFailure where [403, 404, 422].contains(failure.status) { return nil }
+    }
+
+    private func finalGrades(_ account: Account, _ period: ReportingPeriod, _ token: String) async throws -> [Grade] {
+        let raw = try await fetch("Итоговые оценки", "persons/\(account.person)/edu-groups/\(account.groupId)/allfinalmarks", token)
+        guard let pack = raw as? Record, pack["marks"] is [Record], pack["works"] is [Record] else {
+            throw ApiFailure(status: 422, endpoint: "Итоговые оценки")
+        }
+        let works = Dictionary(pack.array("works").filter { !$0.identifier.isEmpty }.map { ($0.identifier, $0) }, uniquingKeysWith: { first, _ in first })
+        let subjects = Dictionary(pack.array("subjects").map { ($0.identifier, $0.text("name")) }, uniquingKeysWith: { first, _ in first })
+        return pack.array("marks").compactMap { mark in
+            let value = mark.text("value", "textValue")
+            guard let work = works[mark.id("work_str", "work")], !value.isEmpty else { return nil }
+            let day = String(mark.text("date").prefix(10))
+            let assigned = work.id("reportingPeriodId_str", "reportingPeriodId", "reportingPeriod", "periodId")
+            guard assigned.isEmpty ? (day >= period.start && day <= period.end) : assigned == period.id else { return nil }
+            let subjectId = work.id("subjectId_str", "subjectId", "subject")
+            return Grade(id: mark.identifier, subject: subjects[subjectId] ?? "Предмет не указан", value: value, date: day)
+        }
+    }
+
+    private func attendance(_ account: Account, _ start: String, _ end: String, _ lessons: [Lesson], _ token: String) async throws -> [String: Int] {
+        let raw = try await fetch("Посещаемость", "persons/\(account.person)/lesson-log-entries?startDate=\(start)&endDate=\(end)T23:59:59", token)
+        guard let pack = raw as? Record, let entries = pack["logEntries"] as? [Record] else {
+            throw ApiFailure(status: 422, endpoint: "Посещаемость")
+        }
+        let ids = Set(lessons.filter { $0.date >= start && $0.date <= end }.map(\.id))
+            .union(pack.array("lessons").filter { $0.id("group_str", "group") == account.groupId }.map(\.identifier))
+        var counts = [String: Int]()
+        for row in entries where ids.contains(row.id("lesson_str", "lesson")) {
+            let status = row.text("status")
+            if !status.isEmpty { counts[status, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    private func ranks(_ account: Account, _ period: String, _ date: String, _ token: String) async throws -> [GroupRank] {
+        let raw = try await fetch("Рейтинг группы", "edu-groups/\(account.groupId)/reporting-periods/\(period)/avg-marks/\(date)", token)
+        let people = try rows(raw, "averages")
+        let subjects = try await optionalRows("Предметы группы", "edu-groups/\(account.groupId)/subjects", token, keys: ["subjects"]) ?? []
+        let names = Dictionary(subjects.map { ($0.identifier, $0.text("name")) }, uniquingKeysWith: { first, _ in first })
+        var scores = [String: [String: Double]]()
+        for person in people {
+            let id = person.id("person_str", "person")
+            guard !id.isEmpty else { continue }
+            for mark in person.array("per-subject-averages") {
+                let subject = mark.id("subject_str", "subject")
+                if !subject.isEmpty, let grade = Double(mark.text("avg-mark-value").replacingOccurrences(of: ",", with: ".")), grade.isFinite {
+                    scores[subject, default: [:]][id] = grade
+                }
+            }
+        }
+        return scores.compactMap { subject, group in
+            guard let grade = group[account.person], group.count > 1 else { return nil }
+            return GroupRank(id: subject, subject: names[subject] ?? "Предмет не указан",
+                             position: group.values.filter { $0 > grade }.count + 1, participants: group.count)
+        }.sorted { $0.subject < $1.subject }
     }
 
     func homework(_ account: Account, _ date: String, _ clock: StudyClock, _ token: String) async throws -> [Homework]? {

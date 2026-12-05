@@ -15,6 +15,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
     @Published private(set) var offline = false
     @Published private(set) var status = ""
     @Published private(set) var diagnostics = [Diagnostic]()
+    let downloads = StudyDownloads()
     @Published var route = "home"
     private var database: Storage?
     private let api = DnevnikClient()
@@ -108,6 +109,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         do {
             try Keychain.delete(account.id)
             try database.delete(owner: account.id)
+            downloads.clear(account.id)
             try StudyFiles.clear(account.id)
             let remaining = accounts.filter { $0.id != account.id }
             try database.put(remaining, key: "accounts", owner: "system")
@@ -230,6 +232,27 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         diagnostics = items
         status = (error as? ApiFailure)?.localizedDescription ?? "Не удалось сохранить данные"
         offline = (error as? ApiFailure).map { [0, 429].contains($0.status) || $0.status >= 500 } ?? false
+    }
+
+    func loadPeriods() async throws {
+        guard let account, !account.groupId.isEmpty, let token = Keychain.token(account.id) else { return }
+        let id = generation
+        let periods = try await api.periods(account, prefs.clock, token)
+        guard generation == id else { throw CancellationError() }
+        edit { $0.reportingPeriods = periods }
+    }
+
+    func loadAnalytics(_ period: ReportingPeriod) async throws {
+        guard let account, !account.person.isEmpty, !account.groupId.isEmpty,
+              let token = Keychain.token(account.id) else { return }
+        let id = generation
+        let result = try await api.analytics(account, period, prefs.clock.day(Date()), data.lessons, token)
+        guard generation == id else { throw CancellationError() }
+        edit {
+            var cached = $0.analytics ?? [:]
+            cached[period.id] = result
+            $0.analytics = cached
+        }
     }
 
     func edit(_ change: (inout Snapshot) -> Void) {

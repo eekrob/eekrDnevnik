@@ -44,11 +44,18 @@ import kotlin.math.ceil
 @Serializable data class Change(val date: Long, val kinds: List<String>, val before: Lesson?, val after: Lesson?)
 @Serializable data class Week(val source: String, val rows: List<Lesson>, val fetched: Long)
 @Serializable data class Diagnostic(val method: String, val status: Int, val durationMs: Long)
+@Serializable data class ReportingPeriod(val id: String, val name: String, val start: String, val end: String)
+@Serializable data class GroupRank(val id: String, val subject: String, val position: Int, val participants: Int)
+@Serializable data class PeriodAnalytics(
+    val marks: List<Grade>? = null, val final: List<Grade>? = null,
+    val attendance: Map<String, Int>? = null, val ranks: List<GroupRank>? = null
+)
 @Serializable data class Snapshot(
     val weeks: Map<String, Week> = emptyMap(), val grades: List<Grade> = emptyList(),
     val homework: List<Homework> = emptyList(), val changes: List<Change> = emptyList(),
     val notes: Map<String, String> = emptyMap(), val done: Set<String> = emptySet(),
-    val localTasks: List<Homework> = emptyList(), val lastSync: Long = 0, val optionalSync: Long = 0
+    val localTasks: List<Homework> = emptyList(), val lastSync: Long = 0, val optionalSync: Long = 0,
+    val reportingPeriods: List<ReportingPeriod> = emptyList(), val analytics: Map<String, PeriodAnalytics> = emptyMap()
 ) {
     val lessons get() = weeks.values.flatMap(Week::rows).sortedWith(lessonOrder)
     val tasks get() = (homework + localTasks).sortedBy(Homework::date)
