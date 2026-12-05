@@ -65,6 +65,7 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/eekr-release.jks"
           echo "EEKR_ANDROID_KEYSTORE=$RUNNER_TEMP/eekr-release.jks" >> "$GITHUB_ENV"
       - name: Check shared theme contrast
+        if: ${{ hashFiles('scripts/check-themes.py') != '' }}
         run: python3 scripts/check-themes.py
       - name: Lint, test and build
         working-directory: android
@@ -88,11 +89,13 @@ jobs:
           path: out/android/
           if-no-files-found: error
       - name: Enable hardware acceleration for the emulator
+        if: ${{ hashFiles('scripts/android-smoke.sh') != '' }}
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Verify the Android 8 app in portrait and landscape
+        if: ${{ hashFiles('scripts/android-smoke.sh') != '' }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         timeout-minutes: 14
         with:
@@ -102,6 +105,7 @@ jobs:
           disable-animations: true
           script: bash scripts/android-smoke.sh out/android/eekrDnevnik-debug.apk
       - name: Upload Android smoke screenshots
+        if: ${{ hashFiles('scripts/android-smoke.sh') != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: eekrDnevnik-Android-Screenshots

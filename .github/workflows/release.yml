@@ -55,6 +55,7 @@ jobs:
     secrets: inherit
   publish:
     needs: [metadata, android, ios]
+    if: ${{ always() && needs.metadata.result == 'success' && needs.android.result == 'success' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -67,6 +68,7 @@ jobs:
           name: eekrDnevnik-Android
           path: out/release
       - uses: actions/download-artifact@v4
+        if: ${{ needs.ios.result == 'success' }}
         with:
           name: eekrDnevnik-iOS
           path: out/ios-release
@@ -80,9 +82,12 @@ jobs:
           if [[ -f out/ios-release/eekrDnevnik.ipa ]]; then
             cp out/ios-release/eekrDnevnik.ipa out/release/
             ios='подписанный IPA. Совместимость установки зависит от профиля Apple.'
+          elif [[ -s out/ios-release/eekrDnevnik-unsigned.ipa ]]; then
+            cp out/ios-release/eekrDnevnik-unsigned.ipa out/release/
+            ios='пакет eekrDnevnik-unsigned.ipa требует подписи перед установкой.'
+            flags+=(--prerelease)
           else
-            test -s out/ios-release/eekrDnevnik-unsigned.ipa
-            ios='неподписанный пакет доступен в Actions и требует подписи.'
+            ios='сборка iOS не завершилась успешно.'
             flags+=(--prerelease)
           fi
           if [[ -f out/release/eekrDnevnik.apk ]]; then

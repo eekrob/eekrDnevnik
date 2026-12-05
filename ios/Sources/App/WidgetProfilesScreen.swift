@@ -19,11 +19,16 @@ struct WidgetProfilesScreen: View {
         let lessons = store.data.lessons.filter { $0.date == date }
         let capacity = [1, 3, 6][size]
         return EekrCard(glass: true) {
-            EekrCaption("Сегодня", tone: accent.isEmpty ? palette.accent : Color(eekrHex: accent))
-            if lessons.isEmpty { EekrCaption("Нет занятий на сегодня") }
-            ForEach(lessons.prefix(capacity)) { lesson in
-                Text("№\(lesson.number) · \(lesson.name)").lineLimit(2)
-                if !compact { EekrCaption(lesson.details).lineLimit(1) }
+            EekrCaption(lessons.isEmpty ? "Сегодня · Пример" : "Сегодня",
+                        tone: accent.isEmpty ? palette.accent : Color(eekrHex: accent))
+            if lessons.isEmpty {
+                Text("№2 · Информатика")
+                if !compact { EekrCaption("10:05–11:25 · 212") }
+            } else {
+                ForEach(lessons.prefix(capacity)) { lesson in
+                    Text("№\(lesson.number) · \(lesson.name)").lineLimit(2)
+                    if !compact { EekrCaption(lesson.details).lineLimit(1) }
+                }
             }
             if lessons.count > capacity { EekrCaption("\(pageCount(lessons.count, capacity)) стр.") }
         }.opacity(opacity)
@@ -58,7 +63,8 @@ struct WidgetProfilesScreen: View {
                         if let index = styles.firstIndex(where: { $0.id == style.id }) { styles[index] = style }
                         else { styles.append(style) }
                         commit()
-                        reset()
+                        editing = nil
+                        title = ""
                     }.buttonStyle(EekrButtonStyle(emphasized: true))
                         .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (editing == nil && styles.count >= 30))
                     if editing != nil {

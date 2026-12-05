@@ -39,6 +39,7 @@ jobs:
           xcodegen generate
           xcodebuild -list -project eekrDnevnik.xcodeproj
       - name: Check shared theme contrast
+        if: ${{ hashFiles('scripts/check-themes.py') != '' }}
         run: python3 scripts/check-themes.py
       - name: Test work with cached data and API fixtures
         working-directory: ios

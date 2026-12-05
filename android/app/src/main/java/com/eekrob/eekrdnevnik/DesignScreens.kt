@@ -80,22 +80,24 @@ import androidx.compose.ui.unit.dp
         LazyColumn(Modifier.heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { EekrMenu(size, listOf("Маленький", "Средний", "Большой"), { it }) { size = it } }
             item { EekrMenu(widgetNames.getValue(mode), widgetNames.keys.toList(), { widgetNames.getValue(it) }) { mode = it } }
-            val tones = mapOf("" to "Цвет темы") + widgetTones
+            val tones = widgetTones
             item { EekrMenu(tones.getValue(accent), tones.keys.toList(), { tones.getValue(it) }) { accent = it } }
             item { Caption("Непрозрачность"); Slider(opacity, { opacity = it }, valueRange = .45f..1f) }
             item {
                 EekrTheme(state.prefs.copy(accent = accent.ifEmpty { state.prefs.accent }, opacity = opacity)) {
                     EekrCard(glass = true) {
-                        Caption(widgetNames.getValue(mode), Eekr.current.accent)
-                        if (rows.isEmpty()) Text("Нет сохранённых данных")
+                        Caption("eekrDnevnik · ${widgetNames.getValue(mode)}", Eekr.current.accent)
+                        if (rows.isEmpty()) Text(if (mode == "today") "Нет сохранённых занятий на сегодня" else "Нет сохранённых данных")
                         rows.take(capacity).forEach {
                             Text(it.label, maxLines = 2)
                             if (capacity > 1) Caption(it.detail)
                         }
+                        if (size == "Большой" && mode in listOf("today", "tomorrow", "week")) Caption("Всего занятий: ${rows.size}")
                         if (rows.size > capacity) Caption("Страниц: ${(rows.size + capacity - 1) / capacity}")
                     }
                 }
             }
+            item { Caption("Размещение на домашнем экране выполняется системой.") }
         }
     }, confirmButton = { TextButton(close) { Text("Готово") } })
 }
