@@ -10,8 +10,11 @@ struct ScheduleScreen: View {
     @State private var filter = "Все"
     @State private var selected: Lesson?
     @State private var calendar = false
+    @State private var options = false
     @State private var editor = false
     @State private var export: URL?
+    @State private var calendarMessage = ""
+    @State private var batchCalendar = false
     private var clock: StudyClock { store.prefs.clock }
     private var start: String {
         let day = clock.day(date)
@@ -32,13 +35,15 @@ struct ScheduleScreen: View {
         let range = start...finish
         return store.data.lessons.filter {
             range.contains($0.date) &&
-                (query.isEmpty || [$0.name, $0.teacher, $0.room].contains(where: { $0.localizedCaseInsensitiveContains(query) })) &&
+                (query.isEmpty || [$0.name, $0.teacher, $0.room, $0.topic ?? ""].contains(where: { $0.localizedCaseInsensitiveContains(query) })) &&
                 (filter == "Все" || ($0.cancelled == (filter == "Отменённые")))
         }
     }
     var body: some View {
         ScreenPages {
             Text("Расписание").font(EekrType.brand(23, .title))
+            Button("eekr Schedule · Настройки и преподаватели") { options = true }.buttonStyle(EekrButtonStyle())
+            if let label = store.data.scheduleAppearance?.weekLabel(start, clock) { EekrCaption(label) }
             EekrMenu("Период", value: scope) {
                 ForEach(["Сегодня", "Завтра", "Неделя", "Месяц", "Дата"], id: \.self) { option in
                     Button(option) { setScope(option) }
@@ -60,14 +65,16 @@ struct ScheduleScreen: View {
                         ShareLink(item: rows.map(exportLine).joined(separator: "\n")) { Label("Текстом", systemImage: "text.alignleft") }
                         Button("Подготовить PDF") { export = makeExport(rows, pdf: true) }
                         Button("Подготовить изображение") { export = makeExport(rows, pdf: false) }
+                        Button("Добавить показанные занятия в календарь") { batchCalendar = true }
                     } label: { Image(systemName: "square.and.arrow.up").font(.system(size: 17, weight: .medium)).foregroundStyle(palette.accent)
                         .frame(width: 44, height: 44).background(palette.raised, in: .rect(cornerRadius: palette.control))
                         .overlay { RoundedRectangle(cornerRadius: palette.control).strokeBorder(palette.border) } }
                     .buttonStyle(.plain).accessibilityLabel("Поделиться расписанием")
                 }
             }
+            if !calendarMessage.isEmpty { EekrCaption(calendarMessage) }
             if let export { ShareLink(item: export) { Label(export.pathExtension == "pdf" ? "Поделиться PDF" : "Поделиться изображением", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle()) }
-            EekrField(label: "Предмет, преподаватель или кабинет", value: $query)
+            EekrField(label: "Предмет, тема, преподаватель или кабинет", value: $query)
             EekrMenu("Статус занятий", value: filter) {
                 ForEach(["Все", "Действующие", "Отменённые"], id: \.self) { option in Button(option) { filter = option } }
             }
@@ -76,13 +83,21 @@ struct ScheduleScreen: View {
             ForEach(Dictionary(grouping: rows, by: \.date).keys.sorted(), id: \.self) { day in
                 EekrCaption(day, tone: palette.accent)
                 ForEach(rows.filter { $0.date == day }) { lesson in
-                    Button { selected = lesson } label: { LessonCard(lesson: lesson, pairs: store.prefs.pairs) }.buttonStyle(.plain)
+                    Button { selected = lesson } label: { LessonCard(lesson: lesson, pairs: store.prefs.pairs, color: store.data.scheduleAppearance?.colors[lesson.name]) }.buttonStyle(.plain)
                 }
             }
         }
         .task(id: "\(start)|\(scope)|\(store.account?.cacheKey ?? "")") {
             await store.refresh(start, horizon: scope == "Месяц" ? 4 : 0)
         }
+        .confirmationDialog("Добавить занятия в календарь?", isPresented: $batchCalendar, titleVisibility: .visible) {
+            Button("Добавить") {
+                Task {
+                    do { calendarMessage = "Событий добавлено: \(try await CalendarExport.save(rows, clock))" }
+                    catch { calendarMessage = error.localizedDescription }
+                }
+            }
+        } message: { Text("Занятия с указанным временем попадут в календарь по умолчанию.") }
         .sheet(item: $selected) { lesson in LessonDetails(lesson: lesson, store: store) }
         .sheet(isPresented: $calendar) {
             NavigationStack {
@@ -91,6 +106,7 @@ struct ScheduleScreen: View {
                     .navigationTitle("Календарь").toolbar { Button("Готово") { scope = "Дата"; calendar = false } }
             }.presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $options) { ScheduleOptionsScreen(store: store, day: clock.day(date)) }
         .sheet(isPresented: $editor) { LessonEditor(date: clock.day(date), store: store) }
     }
     private func setScope(_ value: String) {
@@ -164,9 +180,11 @@ struct LessonCard: View {
     @Environment(\.eekr) private var palette
     let lesson: Lesson
     let pairs: Bool
+    var color: String? = nil
     var body: some View {
         EekrCard {
             HStack {
+                if let color { Circle().fill(Color(eekrHex: color)).frame(width: 9, height: 9).accessibilityHidden(true) }
                 EekrCaption("\(pairs ? "Пара" : "Урок") \(lesson.number)", tone: palette.accent)
                 if lesson.cancelled { EekrCaption("Отм.", tone: palette.error) }
                 Spacer(minLength: 4)
@@ -186,10 +204,12 @@ struct LessonDetails: View {
     @State private var note = ""
     @State private var message = ""
     @State private var editing = false
+    @State private var topic: String?
     var body: some View {
         NavigationStack {
             ScreenPages {
-                LessonCard(lesson: lesson, pairs: store.prefs.pairs)
+                LessonCard(lesson: lesson, pairs: store.prefs.pairs, color: store.data.scheduleAppearance?.colors[lesson.name])
+                if let topic = topic ?? lesson.topic { EekrCaption("Тема занятия"); Text(topic) }
                 EekrField(label: "Личная заметка", value: $note, multiline: true)
                 Button("Сохранить заметку") {
                     store.edit { data in data.notes[lesson.id] = note.isEmpty ? nil : note }
@@ -212,6 +232,9 @@ struct LessonDetails: View {
                 }
                 if !message.isEmpty { EekrCaption(message) }
             }.onAppear { note = store.data.notes[lesson.id] ?? "" }
+            .task {
+                if lesson.topic == nil { topic = try? await store.loadTopic(lesson) }
+            }
             .navigationTitle(lesson.date).navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Закрыть") { dismiss() } }
             .sheet(isPresented: $editing, onDismiss: { dismiss() }) {

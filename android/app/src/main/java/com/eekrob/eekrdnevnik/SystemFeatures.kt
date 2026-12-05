@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -58,6 +59,12 @@ class ScheduleTile : TileService() {
     }
 }
 
+class StopStudyLive : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        Notifications.stopLive(context)
+    }
+}
+
 object Notifications {
     private const val REMINDERS = "study"
     private const val LIVE = "live"
@@ -88,9 +95,11 @@ object Notifications {
         try { NotificationManagerCompat.from(context).notify(id, notification) } catch (_: SecurityException) {}
     }
 
-    fun startLive(context: Context, state: AppState) {
-        val current = dayState(state.data.lessons, Instant.now(), state.prefs.zoneId())
-        if (current.target == null) {
+    fun startLive(context: Context, state: AppState, homework: Boolean = false) {
+        if (state.prefs.biometric) return
+        val current = dayState(state.data.lessons, Instant.now(), state.zoneId())
+        val target = if (homework) state.data.study.timerEnd?.let(Instant::ofEpochMilli) else current.target
+        if (target == null || !target.isAfter(Instant.now())) {
             android.widget.Toast.makeText(context, "Нет ближайшего занятия с известным временем", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
@@ -98,31 +107,40 @@ object Notifications {
             android.widget.Toast.makeText(context, "Разреши уведомления и нажми кнопку ещё раз", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
-        context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).edit().putBoolean("active", true).apply()
+        context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).edit().putBoolean("active", true).putBoolean("homework", homework).remove("boundary").apply()
         updateLive(context, state)
     }
 
     fun stopLive(context: Context) {
-        context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).edit().remove("active").remove("boundary").apply()
+        context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).edit().remove("active").remove("boundary").remove("homework").apply()
         NotificationManagerCompat.from(context).cancel(LIVE_ID)
         WorkManager.getInstance(context).cancelAllWorkByTag("study-live-boundary")
     }
 
     fun updateLive(context: Context, state: AppState) {
-        if (!context.getSharedPreferences(LIVE, Context.MODE_PRIVATE).getBoolean("active", false) || !canPost(context)) return
+        val prefs = context.getSharedPreferences(LIVE, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("active", false) || !canPost(context)) return
+        if (state.prefs.biometric || !state.linked) { stopLive(context); return }
         val now = Instant.now()
-        val zone = state.prefs.zoneId()
+        val zone = state.zoneId()
         val day = dayState(state.data.lessons, now, zone)
         val current = day.current ?: day.next
-        val target = day.target
-        if (current == null || target == null) { stopLive(context); return }
+        val homework = prefs.getBoolean("homework", false)
+        val target = if (homework) state.data.study.timerEnd?.let(Instant::ofEpochMilli) else day.target
+        if (target == null || !target.isAfter(now) || (!homework && current == null)) { stopLive(context); return }
+        val title = if (homework) "Таймер задания" else "№${current?.number} · ${current?.name}"
+        val text = if (homework) "Время на учёбу" else listOfNotNull(day.state, current?.room?.takeIf(String::isNotBlank),
+            "Осталось занятий: ${day.remaining}", day.next?.takeIf { it.id != current?.id }?.let { "Далее ${it.start} · ${it.name}" }).joinToString(" · ")
+        val stop = PendingIntent.getBroadcast(context, LIVE_ID, Intent(context, StopStudyLive::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notice = NotificationCompat.Builder(context, LIVE).setSmallIcon(R.drawable.ic_mono)
-            .setContentTitle("№${current.number} · ${current.name}").setContentText("${day.state} · ${current.room}")
+            .setContentTitle(title).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setWhen(target.toEpochMilli()).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
             .setOngoing(true).setOnlyAlertOnce(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setProgress(100, (day.progress * 100).toInt(), false).setContentIntent(screenPending(context, "home", LIVE_ID)).build()
+            .addAction(R.drawable.ic_mono, "Остановить", stop)
+            .setContentIntent(screenPending(context, if (homework) "homework" else "home", LIVE_ID))
+            .apply { if (!homework) setProgress(100, (day.progress * 100).toInt(), false) }.build()
         try { NotificationManagerCompat.from(context).notify(LIVE_ID, notice) } catch (_: SecurityException) {}
-        val prefs = context.getSharedPreferences(LIVE, Context.MODE_PRIVATE)
         val boundary = target.toEpochMilli()
         if (prefs.getLong("boundary", 0) == boundary) return
         prefs.edit().putLong("boundary", boundary).apply()
@@ -143,7 +161,7 @@ object Notifications {
         manager.cancelAllWorkByTag(REMINDER_TAG)
         if (!state.prefs.notifications || !state.linked || state.demo) return
         val now = Instant.now()
-        val zone = state.prefs.zoneId()
+        val zone = state.zoneId()
         val today = LocalDate.now(zone)
         val source = state.account?.cacheKey ?: "manual"
         fun enqueue(id: String, at: Instant?, kind: String) {
@@ -162,6 +180,10 @@ object Notifications {
             val deadline = runCatching { LocalDate.parse(task.date).atTime(18, 0).atZone(zone).toInstant() }.getOrNull()
             enqueue(task.id, deadline, "homework")
         }
+        state.data.study.reminders.forEach { reminder ->
+            enqueue(reminder.id, reminder.deadline?.let(Instant::ofEpochMilli), "personal")
+        }
+        enqueue("timer", state.data.study.timerEnd?.let(Instant::ofEpochMilli), "timer")
     }
 
     fun schedulePeriodic(context: Context) {
@@ -205,9 +227,16 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
             state.data.tasks.firstOrNull { it.id == id && it.id !in state.data.done }?.let {
                 Notifications.notice(applicationContext, "due-$id".hashCode(), "Срок задания", it.subject, "homework", state.prefs.quiet)
             }
+        } else if (kind == "personal") {
+            state.data.study.reminders.firstOrNull { it.id == id && it.deadline == at }?.let {
+                Notifications.notice(applicationContext, "personal-$id".hashCode(), "Учебное напоминание", it.title, "homework", state.prefs.quiet)
+            }
+        } else if (kind == "timer") {
+            if (state.data.study.timerEnd == at) Notifications.notice(applicationContext, "homework-timer".hashCode(),
+                "Таймер задания", "Время вышло", "homework", state.prefs.quiet)
         } else {
             val lesson = state.data.lessons.firstOrNull { it.id == id && !it.cancelled } ?: return Result.success()
-            val zone = state.prefs.zoneId()
+            val zone = state.zoneId()
             val desired = if (kind == "start") lesson.startAt(zone) else lesson.endAt(zone)
             if (desired != null && desired.minusSeconds(state.prefs.leadMinutes * 60L).toEpochMilli() == at && desired.isAfter(Instant.now()))
                 Notifications.notice(applicationContext, "$kind-$id".hashCode(),

@@ -16,6 +16,25 @@ class CoreTest {
         val day = JSONObject(fixture("schedule")).array("days").first()
         return day.array("lessons").map { normalizeLesson(it, day) }
     }
+    @Test fun journalKeepsEveryMarkInDateOrderAndIncludesFinalOnlySubjects() {
+        val marks = listOf(Grade("2", "Русский", "5", "2026-09-10", 2.0),
+            Grade("1", "Русский", "2", "2026-09-01"))
+        val rows = journalRows(marks, listOf(Grade("f", "Математика", "4", "")))
+        assertEquals(listOf("Математика", "Русский"), rows.map(JournalRow::subject))
+        assertEquals(listOf("4"), rows[0].finalMarks.map(Grade::value))
+        assertEquals(listOf("2", "5"), rows[1].marks.map(Grade::value))
+        assertEquals(4.0, average(rows[1].marks)!!, 0.0001)
+    }
+
+    @Test fun widgetShowsSevenLessonsAndPagesEveryRowOnSmallSizes() {
+        val lessons = (1..7).toList()
+        val large = widgetListPlan(248, lessons.size, 25, 24, false)
+        assertEquals(lessons, pageOf(lessons, 0, large.capacity))
+        val small = widgetListPlan(62, lessons.size, 17, 18, true)
+        assertTrue(small.capacity < lessons.size)
+        assertEquals(lessons, (0 until pageCount(lessons.size, small.capacity)).flatMap { pageOf(lessons, it, small.capacity) })
+    }
+
     @Test fun cancellationAndMove() {
         val plan = lessons()
         assertEquals("76543210000000011", plan[0].id)
@@ -36,12 +55,85 @@ class CoreTest {
         assertEquals(15L, dayState(plan, Instant.parse("2026-09-07T05:30:00Z"), zone).breakMinutes ?: -1L)
         assertEquals("Перемена", dayState(plan, Instant.parse("2026-09-07T05:30:00Z"), zone).state)
     }
+    @Test fun untimedTodayStaysAheadOfTomorrow() {
+        val today = Lesson("today", date, 1, "Информатика")
+        val tomorrow = Lesson("tomorrow", "2026-09-08", 1, "Физика", "08:30", "09:50")
+        val now = Instant.parse("2026-09-07T04:30:00Z")
+        val unresolved = dayState(listOf(today, tomorrow), now, zone)
+        assertEquals(today, unresolved.focus)
+        assertEquals(today, unresolved.upcoming)
+        assertEquals("Время сегодняшних занятий не указано", unresolved.state)
+        assertNull(unresolved.target)
+
+        val timed = today.copy(start = "10:05", end = "11:25")
+        val ongoing = dayState(listOf(timed, tomorrow), now, zone)
+        assertEquals(timed, ongoing.current)
+        assertEquals(Instant.parse("2026-09-07T05:25:00Z"), ongoing.target)
+        val finished = dayState(listOf(timed.copy(start = "", end = "10:25"), tomorrow), now, zone)
+        assertNull(finished.focus)
+        assertEquals(tomorrow, finished.upcoming)
+
+        val missingEnd = today.copy(start = "10:45")
+        val before = dayState(listOf(missingEnd, tomorrow), now, zone)
+        assertEquals(missingEnd, before.next)
+        assertEquals(Instant.parse("2026-09-07T04:45:00Z"), before.target)
+        val after = dayState(listOf(missingEnd, tomorrow), Instant.parse("2026-09-07T04:45:00Z"), zone)
+        assertEquals(missingEnd, after.focus)
+        assertNull(after.target)
+    }
+
+    @Test fun schoolClockUsesSelectedSchoolAndKeepsExplicitOverride() {
+        val school = Institution("987", "Колледж", 6 * 3600)
+        val other = Institution("986", "Другое заведение", 3 * 3600)
+        val account = Account("123", "456", "College", emptyList(), listOf(other, school), school.id, "789")
+        val current = AppState(account = account)
+        val now = Instant.parse("2026-09-07T04:30:00Z")
+        val lesson = Lesson("today", date, 1, "Информатика", "10:05", "11:25")
+        assertEquals("+06:00", current.zoneId().id)
+        assertEquals(lesson, dayState(listOf(lesson), now, current.zoneId()).current)
+        val overridden = current.copy(prefs = Preferences(zone = "Europe/Moscow"))
+        assertEquals("Europe/Moscow", overridden.zoneId().id)
+        assertNull(dayState(listOf(lesson), now, overridden.zoneId()).current)
+    }
+
     @Test fun pageCoverage() {
         for (size in 0..16) for (capacity in 1..10) {
             val data = (0 until size).toList()
             assertEquals(data, (0 until pageCount(size, capacity)).flatMap { pageOf(data, it, capacity) })
         }
     }
+    @Test fun builtInLoginAndManualFallbackUseTheSameClient() {
+        val automatic = OAuth.authorizationUrl(state = "nonce")!!
+        val manual = OAuth.authorizationUrl()!!
+        assertTrue(automatic.contains("client_id=${OAuth.CLIENT_ID}"))
+        assertTrue(manual.contains("client_id=${OAuth.CLIENT_ID}"))
+        assertTrue(automatic.contains("redirect_uri=eekrdnevnik%3A%2F%2Foauth%2Fcallback"))
+        assertTrue(automatic.endsWith("state=nonce"))
+        assertFalse(manual.contains("redirect_uri"))
+        assertNull(OAuth.authorizationUrl("x&y"))
+    }
+
+    @Test fun homeworkDownloadRejectsPlaceholdersAndRestoresExtension() {
+        val file = Attachment("Рабочий лист", "https://files.dnevnik.ru/download/5", fileType = "Pdf")
+        assertEquals("Рабочий лист.pdf", homeworkDownloadName(file, null, null, null))
+        assertEquals("ДЗ+1.pdf", homeworkDownloadName(file, "attachment; filename*=UTF-8''%D0%94%D0%97%2B1.pdf", null, null))
+        assertFalse(isHomeworkPayload(byteArrayOf(), file, null))
+        assertFalse(isHomeworkPayload(file.name.toByteArray(), file, "application/octet-stream"))
+        assertFalse(isHomeworkPayload("<html>404</html>".toByteArray(), file, null))
+        assertTrue(isHomeworkPayload("%PDF-1.6".toByteArray(), file, "application/pdf"))
+    }
+
+    @Test fun realAccountSnapshotDropsDemoRowsAndKeepsRealMarks() {
+        val demo = Grade("demo-5", "Информатика", "5", date)
+        val real = Grade("32", "Русский", "4", date)
+        val snapshot = Snapshot(weeks = mapOf(date to Week("demo", lessons(), 0)),
+            grades = listOf(demo, real), done = setOf("demo-task", "20"))
+        val clean = snapshot.withoutDemoData()
+        assertTrue(clean.weeks.isEmpty())
+        assertEquals(listOf(real), clean.grades)
+        assertEquals(setOf("20"), clean.done)
+    }
+
     @Test fun oauthValidatesCallback() {
         assertEquals("abcde1234", OAuth.token("https://example.invalid/#access_token=abcde1234"))
         assertEquals("abcde1234", OAuth.token("eekrdnevnik://oauth/callback#access_token=abcde1234&state=nonce", "nonce"))

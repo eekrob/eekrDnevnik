@@ -9,7 +9,13 @@ on:
       version:
         type: string
         required: false
-        default: '0.1.2'
+        default: '0.1.6'
+      version_code:
+        type: string
+        required: false
+      source_ref:
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -22,10 +28,12 @@ jobs:
       run:
         shell: bash
     env:
-      EEKR_VERSION: ${{ inputs.version || '0.1.2' }}
-      EEKR_VERSION_CODE: ${{ github.run_number }}
+      EEKR_VERSION: ${{ inputs.version || '0.1.6' }}
+      EEKR_VERSION_CODE: ${{ inputs.version_code || github.run_number }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -59,13 +67,22 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/eekr-release.jks"
           echo "EEKR_ANDROID_KEYSTORE=$RUNNER_TEMP/eekr-release.jks" >> "$GITHUB_ENV"
+      - name: Check shared theme contrast
+        if: ${{ hashFiles('scripts/check-themes.py') != '' }}
+        run: python3 scripts/check-themes.py
       - name: Lint, test and build
         working-directory: android
         env:
           EEKR_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           EEKR_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           EEKR_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon lintDebug testDebugUnitTest assembleDebug assembleRelease bundleRelease
+        run: |
+          set -o pipefail
+          tasks=(lintDebug testDebugUnitTest assembleDebug assembleRelease)
+          if ./gradlew --no-daemon "${tasks[@]}" 2>&1 | tee "$RUNNER_TEMP/eekr-gradle.log"; then exit 0; fi
+          if ! grep -Eq 'Received status code (429|5[0-9][0-9])|Read timed out|Connection reset' "$RUNNER_TEMP/eekr-gradle.log"; then exit 1; fi
+          sleep 15
+          ./gradlew --no-daemon "${tasks[@]}"
       - name: Verify and name artifacts
         run: bash scripts/android-artifacts.sh
       - name: Upload Android packages
@@ -73,6 +90,29 @@ jobs:
         with:
           name: eekrDnevnik-Android
           path: out/android/
+          if-no-files-found: error
+      - name: Enable hardware acceleration for the emulator
+        if: ${{ hashFiles('scripts/android-smoke.sh') != '' }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify the Android 8 app in portrait and landscape
+        if: ${{ hashFiles('scripts/android-smoke.sh') != '' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        timeout-minutes: 14
+        with:
+          api-level: 26
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash scripts/android-smoke.sh out/android/eekrDnevnik-debug.apk
+      - name: Upload Android smoke screenshots
+        if: ${{ hashFiles('scripts/android-smoke.sh') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: eekrDnevnik-Android-Screenshots
+          path: out/android-screenshots/
           if-no-files-found: error
       - name: Upload test and lint reports
         if: always()

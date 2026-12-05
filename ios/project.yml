@@ -5,7 +5,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.2"
+    MARKETING_VERSION: "0.1.6"
     CURRENT_PROJECT_VERSION: "1"
     EEKR_IOS_BUNDLE_ID: com.eekrob.eekrdnevnik
     EEKR_APP_GROUP: group.com.eekrob.eekrdnevnik
@@ -26,6 +26,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(EEKR_IOS_BUNDLE_ID)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIcon-Midnight
         PROVISIONING_PROFILE_SPECIFIER: $(EEKR_APP_PROFILE)
         CODE_SIGN_ENTITLEMENTS: App.entitlements
     sources:

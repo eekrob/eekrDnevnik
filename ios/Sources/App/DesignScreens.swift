@@ -1,5 +1,6 @@
 import SwiftUI
 import QuickLook
+import UIKit
 
 struct GlobalSearchScreen: View {
     @ObservedObject var store: DnevnikStore
@@ -60,13 +61,46 @@ struct WhatsNewScreen: View {
                 EekrCaption("Изменения этой сборки")
                 EekrCard {
                     Label("eekr Design", systemImage: "paintpalette").font(EekrType.brand(14))
-                    Text("Глобальный поиск по учебным данным, собственный акцентный цвет, улучшенные кнопки и настройка порядка главной.")
+                    Text("12 новых тем, смена значка, глобальный поиск по учебным данным, собственный акцентный цвет, улучшенные кнопки и настройка порядка главной.")
                 }
                 EekrCard {
                     Label("eekr Files", systemImage: "folder").font(EekrType.brand(14))
                     Text("Импорт документов, локальная библиотека и загрузка доступных вложений.")
                 }
             }.navigationTitle("eekrDnevnik").toolbar { Button("Готово") { dismiss() } }
+        }
+    }
+}
+
+
+struct AlternateAppIconMenu: View {
+    @Environment(\.eekr) private var palette
+    @State private var selected = UIApplication.shared.alternateIconName
+    @State private var failed = false
+    @State private var changing = false
+
+    var body: some View {
+        if UIApplication.shared.supportsAlternateIcons {
+            EekrMenu("Значок приложения", value: selected == nil ? "Фирменный" : "Midnight") {
+                Button("Фирменный") { select(nil) }
+                Button("Midnight") { select("AppIcon-Midnight") }
+            }.disabled(changing)
+            if failed { EekrCaption("Не удалось сменить значок.", tone: palette.error) }
+        }
+    }
+
+    private func select(_ name: String?) {
+        guard name != selected else { return }
+        changing = true
+        Task { @MainActor in
+            defer { changing = false }
+            do {
+                try await UIApplication.shared.setAlternateIconName(name)
+                selected = UIApplication.shared.alternateIconName
+                failed = false
+            } catch {
+                failed = true
+            }
         }
     }
 }

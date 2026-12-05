@@ -21,6 +21,12 @@ struct WidgetSnapshot: Codable {
         guard var url = Self.url else { return }
         var copy = self
         copy.data.notes = [:]
+        copy.data.analytics = nil
+        copy.data.reportingPeriods = nil
+        copy.data.directory = nil
+        copy.data.homework = copy.data.homework.map { task in var item = task; item.attachments = []; return item }
+        let timerEnd = copy.data.study?.timerEnd
+        copy.data.study = timerEnd.map { StudyWorkspace(timerEnd: $0) }
         if prefs.biometric { copy.data = Snapshot() }
         let contents = try JSONEncoder().encode(copy)
         try contents.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

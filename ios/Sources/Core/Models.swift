@@ -24,6 +24,7 @@ struct Lesson: Codable, Identifiable, Hashable, Sendable {
     var teacher = ""
     var cancelled = false
     var teacherIds: String? = nil
+    var topic: String? = nil
     var details: String {
         let time = [start, end].filter { !$0.isEmpty }.joined(separator: "–")
         return [time, room, teacher].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -40,7 +41,15 @@ struct Grade: Codable, Identifiable, Sendable {
     var weight: Double? = nil
     var included = true
 }
-struct Attachment: Codable, Sendable { let name: String; let url: String }
+struct Attachment: Codable, Sendable {
+    let name: String
+    let url: String
+    var id: String? = nil
+    var browserUrl: String? = nil
+    var browserOnly: Bool? = nil
+    var fileType: String? = nil
+    var downloadAvailable: Bool { browserOnly != true }
+}
 struct Homework: Codable, Identifiable, Sendable {
     let id: String
     let subject: String
@@ -48,6 +57,10 @@ struct Homework: Codable, Identifiable, Sendable {
     let date: String
     var attachments = [Attachment]()
     var priority = 0
+    var fileIds: [String]? = nil
+    var hasUnresolvedFiles: Bool {
+        (fileIds ?? []).contains { id in !attachments.contains { $0.id == id && $0.downloadAvailable } }
+    }
 }
 struct Change: Codable, Identifiable, Sendable {
     let date: Int64
@@ -66,6 +79,60 @@ struct Diagnostic: Codable, Sendable {
     let status: Int
     let durationMs: Int
 }
+struct ReportingPeriod: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let start: String
+    let end: String
+}
+
+struct GroupRank: Codable, Identifiable, Sendable {
+    let id: String
+    let subject: String
+    let position: Int
+    let participants: Int
+}
+
+struct PeriodAnalytics: Codable, Sendable {
+    var marks: [Grade]?
+    var final: [Grade]?
+    var attendance: [String: Int]?
+    var ranks: [GroupRank]?
+}
+
+struct ScheduleAppearance: Codable, Sendable {
+    var anchor = ""
+    var odd = true
+    var colors = [String: String]()
+
+    func weekLabel(_ day: String, _ clock: StudyClock) -> String? {
+        guard let start = clock.at(clock.monday(anchor), "12:00"), let end = clock.at(clock.monday(day), "12:00") else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = clock.zone
+        let weeks = (calendar.dateComponents([.day], from: start, to: end).day ?? 0) / 7
+        return (weeks.isMultiple(of: 2) == odd) ? "Нечётная неделя" : "Чётная неделя"
+    }
+}
+
+struct StudyEntryItem: Codable, Identifiable, Sendable {
+    var id = UUID().uuidString
+    var title: String
+    var detail = ""
+    var done = false
+    var count = 0
+    var target = 0
+    var deadline: Date?
+}
+
+struct StudyWorkspace: Codable, Sendable {
+    var notebook = [StudyEntryItem]()
+    var checklists = [String: [StudyEntryItem]]()
+    var reminders = [StudyEntryItem]()
+    var goals = [StudyEntryItem]()
+    var flashcards = [StudyEntryItem]()
+    var timerEnd: Date?
+}
+
 struct Snapshot: Codable, Sendable {
     var weeks = [String: StudyWeek]()
     var grades = [Grade]()
@@ -76,8 +143,30 @@ struct Snapshot: Codable, Sendable {
     var localTasks = [Homework]()
     var lastSync: Int64 = 0
     var optionalSync: Int64 = 0
+    var reportingPeriods: [ReportingPeriod]?
+    var analytics: [String: PeriodAnalytics]?
+    var scheduleAppearance: ScheduleAppearance?
+    var directory: [String]?
+    var study: StudyWorkspace?
     var lessons: [Lesson] { weeks.values.flatMap(\.rows).sorted(by: lessonOrder) }
     var tasks: [Homework] { (homework + localTasks).sorted { $0.date < $1.date } }
+
+    func withoutDemoData() -> Snapshot {
+        var clean = self
+        clean.weeks = weeks.filter { $0.value.source != "demo" }.mapValues { week in
+            var result = week
+            result.rows.removeAll { $0.id.hasPrefix("demo-") }
+            return result
+        }
+        clean.grades.removeAll { $0.id.hasPrefix("demo-") }
+        clean.homework.removeAll { $0.id.hasPrefix("demo-") }
+        clean.changes.removeAll { $0.before?.id.hasPrefix("demo-") == true || $0.after?.id.hasPrefix("demo-") == true }
+        clean.notes = notes.filter { !$0.key.hasPrefix("demo-") }
+        clean.done = done.filter { !$0.hasPrefix("demo-") }
+        if let checks = study?.checklists { clean.study?.checklists = checks.filter { !$0.key.hasPrefix("demo-") } }
+        return clean
+    }
+
 }
 struct Preferences: Codable, Sendable {
     var theme = "System"
@@ -205,22 +294,67 @@ func average(_ grades: [Grade]) -> Double? {
         let weight = mark.weight.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? 1
         return (Double(value), weight)
     }
-    guard !numbers.isEmpty else { return nil }
-    return numbers.reduce(0) { $0 + $1.0 * $1.1 } / numbers.reduce(0) { $0 + $1.1 }
+    guard let scale = numbers.map({ $0.1 }).max() else { return nil }
+    return numbers.reduce(0) { $0 + $1.0 * ($1.1 / scale) } /
+        numbers.reduce(0) { $0 + $1.1 / scale }
 }
+struct JournalRow: Identifiable {
+    let subject: String
+    let marks: [Grade]
+    let finalMarks: [Grade]
+    var id: String { subject }
+}
+
+func journalRows(_ marks: [Grade], _ final: [Grade] = []) -> [JournalRow] {
+    let bySubject = Dictionary(grouping: marks, by: \.subject)
+    let finalBySubject = Dictionary(grouping: final, by: \.subject)
+    return Set(bySubject.keys).union(finalBySubject.keys).sorted().map {
+        JournalRow(subject: $0, marks: (bySubject[$0] ?? []).sorted { $0.date < $1.date },
+                   finalMarks: (finalBySubject[$0] ?? []).sorted { $0.date < $1.date })
+    }
+}
+
+struct WidgetListPlan {
+    let capacity: Int
+    let rowHeight: Int
+    let detailed: Bool
+
+    init(height: Int, count: Int, header: Int, footer: Int, preferCompact: Bool) {
+        let available = max(0, height - header)
+        detailed = !preferCompact && count <= available / 34
+        rowHeight = detailed ? 34 : 20
+        let space = count > available / rowHeight ? available - footer : available
+        capacity = max(1, space / rowHeight)
+    }
+}
+
 func pageCount(_ count: Int, _ capacity: Int) -> Int { max(1, (count + capacity - 1) / capacity) }
 func pageOf<T>(_ list: [T], _ page: Int, _ capacity: Int) -> [T] {
     let offset = min(max(0, page), pageCount(list.count, capacity) - 1) * capacity
     return Array(list.dropFirst(offset).prefix(capacity))
 }
 enum OAuth {
+    static let clientID = "b8006d75-70a9-4291-885c-13d8511bb2ae"
+    static let callback = "eekrdnevnik://oauth/callback"
+
+    static func authorizationURL(client: String = clientID, state: String? = nil) -> URL? {
+        let client = client.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard client.range(of: "^[A-Za-z0-9._-]{6,128}$", options: .regularExpression) != nil else { return nil }
+        var url = URLComponents(string: "https://login.dnevnik.ru/oauth2")
+        var items = [URLQueryItem(name: "response_type", value: "token"), URLQueryItem(name: "client_id", value: client),
+                     URLQueryItem(name: "scope", value: "CommonInfo,EducationalInfo")]
+        if let state { items += [URLQueryItem(name: "redirect_uri", value: callback), URLQueryItem(name: "state", value: state)] }
+        url?.queryItems = items
+        return url?.url
+    }
+
     static func token(_ input: String, expectedState: String? = nil) -> String? {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate: String
         if value.contains("://") {
             guard let url = URLComponents(string: value) else { return nil }
             if expectedState != nil {
-                guard url.scheme == "eekrdnevnik", url.host == "oauth", url.path == "/callback" else { return nil }
+                guard url.scheme == "eekrdnevnik", url.host == "oauth", url.path == "/callback", url.user == nil, url.password == nil, url.port == nil else { return nil }
             }
             var items = url.queryItems ?? []
             if let fragment = url.percentEncodedFragment, let extra = URLComponents(string: "https://example.invalid/?" + fragment)?.queryItems {

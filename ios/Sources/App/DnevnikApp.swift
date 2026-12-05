@@ -3,12 +3,18 @@ import UIKit
 
 @main @MainActor struct DnevnikApp: App {
     @StateObject private var store = DnevnikStore.shared
+    @StateObject private var login = LoginBrowser()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootScreen(store: store)
+                .environmentObject(login)
                 .onOpenURL { url in
+                    if url.scheme == "eekrdnevnik", url.host == "oauth", url.path == "/callback" {
+                        login.finish(url, store: store)
+                        return
+                    }
                     guard url.scheme == "eekrdnevnik", url.host == "open" else { return }
                     let route = url.lastPathComponent
                     if route == "refresh" { Task { await store.refresh(force: true) } }
@@ -63,11 +69,8 @@ struct RootScreen: View {
     @State private var searching = false
 
     private var scheme: ColorScheme? {
-        switch store.prefs.theme {
-        case "System": nil
-        case "eekr Light": .light
-        default: .dark
-        }
+        guard store.prefs.theme != "System" else { return nil }
+        return EekrPalette.usesLightAppearance(store.prefs.theme) ? .light : .dark
     }
     private var palette: EekrPalette { EekrPalette(store.prefs, light: (scheme ?? systemTheme) == .light) }
 
@@ -126,6 +129,7 @@ struct RootScreen: View {
                     }
                     .background(palette.background)
                 }
+                .id(store.account?.cacheKey ?? store.mode)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -244,7 +248,6 @@ struct ScreenPages<Content: View>: View {
 
 struct WelcomeScreen: View {
     @ObservedObject var store: DnevnikStore
-    @State private var connect = false
     var body: some View {
         ScreenPages {
             Text("eekrDnevnik").font(EekrType.brand(27, .title)).padding(.top, 26)
@@ -252,9 +255,8 @@ struct WelcomeScreen: View {
                 Text("Твой учебный день").font(EekrType.brand(21))
                 Text("Расписание, отмены, оценки и задания. Неофициальный клиент Дневник.ру.")
                 Text("Виджеты и команды Siri работают с локальными данными. Часовой пояс и уведомления можно настроить после входа.")
-                Button("Подключить Дневник.ру") { connect.toggle() }.buttonStyle(EekrButtonStyle(emphasized: true))
             }
-            if connect { ConnectCard(store: store) }
+            ConnectCard(store: store)
             ForEach(store.accounts) { account in
                 Button(account.name) { store.choose(account.id); Task { await store.refresh() } }.buttonStyle(EekrButtonStyle())
             }
@@ -266,38 +268,39 @@ struct WelcomeScreen: View {
 
 struct ConnectCard: View {
     @ObservedObject var store: DnevnikStore
-    @StateObject private var browser = LoginBrowser()
-    @State private var input = ""
-    @State private var client = ""
-    @State private var error = ""
+    @EnvironmentObject private var browser: LoginBrowser
     @Environment(\.eekr) private var palette
+    @State private var input = ""
+    @State private var client = OAuth.clientID
+    @State private var manual = false
+    @State private var error = ""
+
     var body: some View {
         EekrCard {
-            Text("Вход").font(EekrType.brand(14))
-            Text("Вставь токен или полный адрес, полученный в браузере после подтверждения доступа.")
-            EekrField(label: "Access Token или OAuth-ссылка", value: $input, secure: true)
-            Button("Проверить и сохранить") {
-                guard let token = OAuth.token(input) else { error = "Проверь формат ссылки или токена"; return }
+            Button("Войти через Дневник.ру") {
                 error = ""
-                input = ""
-                Task { await store.connect(token) }
+                browser.start(OAuth.clientID, store: store)
             }
             .buttonStyle(EekrButtonStyle(emphasized: true))
-            .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
-            EekrField(label: "Client ID зарегистрированной интеграции", value: $client)
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-            Button("Открыть авторизацию в браузере") {
-                error = ""
-                if !browser.start(client, completion: { token in
-                    if let token { Task { await store.connect(token) } }
-                    else { error = "Авторизация завершилась без токена" }
-                }) { error = "Проверь Client ID и доступность браузера" }
+            .disabled(store.busy || browser.active)
+            DisclosureGroup("Ручной вход", isExpanded: $manual) {
+                EekrField(label: "Client ID", value: $client)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                if let url = OAuth.authorizationURL(client: client) {
+                    Link("Открыть получение токена", destination: url).buttonStyle(EekrButtonStyle())
+                }
+                EekrCaption("После выдачи доступа скопируй полный адрес из браузера и вставь сюда.")
+                EekrField(label: "Ссылка с токеном или токен", value: $input, secure: true)
+                Button("Проверить и войти") {
+                    guard let token = OAuth.token(input) else { error = "Проверь формат ссылки или токена"; return }
+                    error = ""
+                    Task { await browser.submit(token, store: store) }
+                }
+                .buttonStyle(EekrButtonStyle())
+                .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
             }
-            .buttonStyle(EekrButtonStyle())
-            .disabled(client.isEmpty || store.busy)
-            EekrCaption("Для возврата в приложение укажи eekrdnevnik://oauth/callback у провайдера. Разрешения CommonInfo и EducationalInfo.")
             if store.busy { ProgressView("Проверяем доступ") }
-            let message = error.isEmpty ? store.status : error
+            let message = error.isEmpty ? (browser.message.isEmpty ? store.status : browser.message) : error
             if !message.isEmpty { EekrCaption(message, tone: palette.error) }
         }
     }

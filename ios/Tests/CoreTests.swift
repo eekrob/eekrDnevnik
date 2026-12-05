@@ -14,6 +14,27 @@ final class CoreTests: XCTestCase {
         let day = try XCTUnwrap(rows(reply, "days").first)
         return try rows(day, "lessons").map { try normalizeLesson($0, day, [], clock) }
     }
+    func testJournalKeepsEveryMarkInDateOrderAndIncludesFinalOnlySubjects() {
+        let recents = [
+            Grade(id: "2", subject: "Русский", value: "5", date: "2026-09-10", weight: 2),
+            Grade(id: "1", subject: "Русский", value: "2", date: "2026-09-01")
+        ]
+        let rows = journalRows(recents, [Grade(id: "f", subject: "Математика", value: "4", date: "")])
+        XCTAssertEqual(rows.map(\.subject), ["Математика", "Русский"])
+        XCTAssertEqual(rows[0].finalMarks.map(\.value), ["4"])
+        XCTAssertEqual(rows[1].marks.map(\.value), ["2", "5"])
+        XCTAssertEqual(average(rows[1].marks), 4)
+    }
+
+    func testWidgetShowsSevenLessonsAndPagesEveryRowOnSmallSizes() {
+        let lessons = Array(1...7)
+        let large = WidgetListPlan(height: 265, count: lessons.count, header: 24, footer: 26, preferCompact: false)
+        XCTAssertEqual(pageOf(lessons, 0, large.capacity), lessons)
+        let small = WidgetListPlan(height: 104, count: lessons.count, header: 24, footer: 26, preferCompact: true)
+        XCTAssertLessThan(small.capacity, lessons.count)
+        XCTAssertEqual((0..<pageCount(lessons.count, small.capacity)).flatMap { pageOf(lessons, $0, small.capacity) }, lessons)
+    }
+
     func testCancellationAndMoveKeepOriginalTimes() throws {
         let plan = try lessons()
         XCTAssertEqual(plan[0].id, "76543210000000011")
@@ -58,6 +79,44 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(clock.shift("2026-12-31", 1), "2027-01-01")
         XCTAssertNil(clock.at("2026-02-30", "08:00"))
     }
+    func testBuiltInLoginAndManualFallbackUseTheSameClient() throws {
+        func params(_ url: URL?) throws -> [String: String] {
+            let components = try XCTUnwrap(url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) })
+            XCTAssertEqual(components.host, "login.dnevnik.ru")
+            return Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        }
+        let automatic = try params(OAuth.authorizationURL(state: "nonce"))
+        let manual = try params(OAuth.authorizationURL())
+        XCTAssertEqual(automatic["client_id"], OAuth.clientID)
+        XCTAssertEqual(manual["client_id"], OAuth.clientID)
+        XCTAssertEqual(automatic["redirect_uri"], OAuth.callback)
+        XCTAssertEqual(automatic["state"], "nonce")
+        XCTAssertNil(manual["redirect_uri"])
+        XCTAssertNil(OAuth.authorizationURL(client: "x&y"))
+    }
+
+    func testHomeworkDownloadRejectsPlaceholdersAndRestoresExtension() {
+        let file = Attachment(name: "Рабочий лист", url: "https://files.dnevnik.ru/download/5", fileType: "Pdf")
+        XCTAssertEqual(homeworkDownloadName(file, disposition: nil, mimeExtension: nil, responseURL: nil), "Рабочий лист.pdf")
+        XCTAssertEqual(homeworkDownloadName(file, disposition: "attachment; filename*=UTF-8''%D0%94%D0%97%2B1.pdf",
+                                            mimeExtension: nil, responseURL: nil), "ДЗ+1.pdf")
+        XCTAssertFalse(isHomeworkPayload(Data(), attachment: file, contentType: nil))
+        XCTAssertFalse(isHomeworkPayload(Data(file.name.utf8), attachment: file, contentType: "application/octet-stream"))
+        XCTAssertFalse(isHomeworkPayload(Data("<html>404</html>".utf8), attachment: file, contentType: nil))
+        XCTAssertTrue(isHomeworkPayload(Data("%PDF-1.6".utf8), attachment: file, contentType: "application/pdf"))
+    }
+
+    func testRealAccountSnapshotDropsDemoRowsAndKeepsRealMarks() throws {
+        let demo = Grade(id: "demo-5", subject: "Информатика", value: "5", date: day)
+        let real = Grade(id: "32", subject: "Русский", value: "4", date: day)
+        let snapshot = Snapshot(weeks: [day: StudyWeek(source: "demo", rows: try lessons(), fetched: 0)],
+                                grades: [demo, real], done: ["demo-task", "20"])
+        let clean = snapshot.withoutDemoData()
+        XCTAssertTrue(clean.weeks.isEmpty)
+        XCTAssertEqual(clean.grades.map(\.id), [real.id])
+        XCTAssertEqual(clean.done, ["20"])
+    }
+
     func testOAuthValidatesCallbackState() {
         XCTAssertEqual(OAuth.token("https://example.invalid/#access_token=abcde1234"), "abcde1234")
         XCTAssertEqual(OAuth.token("eekrdnevnik://oauth/callback#access_token=abcde1234&state=nonce", expectedState: "nonce"), "abcde1234")

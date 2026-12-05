@@ -107,7 +107,7 @@ class DnevnikApi(
                     }
                 }
         val schools = schoolJob.await().orEmpty()
-            .mapNotNull { school -> school.id().takeIf(String::isNotBlank)?.let { Institution(it, school.text("fullName", "name")) } }
+            .mapNotNull { school -> school.id().takeIf(String::isNotBlank)?.let { Institution(it, school.text("fullName", "name"), school.schoolOffsetSeconds()) } }
         val available = groups.filter { it.id.isNotBlank() }.distinctBy(Group::id).toMutableList()
         val initial = available.firstOrNull()
         if (initial != null && initial.schoolId.isBlank() && schools.isEmpty()) {
@@ -125,12 +125,17 @@ class DnevnikApi(
             ?: knownSchools.singleOrNull()?.id.orEmpty(), first?.id.orEmpty())
     }
 
+    suspend fun schoolOffset(schoolId: String, token: String): Int? =
+        optional("Часовой пояс учебного заведения", "schools/$schoolId", token)
+            ?.responseRecord("school")?.schoolOffsetSeconds()
+
     private fun group(obj: JSONObject) = Group(obj.id(), obj.text("fullName", "name").ifBlank { "Учебная группа" },
         obj.identifier("schoolId_str", "schoolID", "schoolId", "school"))
 
     data class Schedule(val week: Week, val homework: List<Homework>?, val bells: List<JSONObject>)
 
-    suspend fun schedule(account: Account, start: LocalDate, token: String, cachedBells: List<JSONObject>? = null): Schedule {
+    suspend fun schedule(account: Account, start: LocalDate, token: String, cachedBells: List<JSONObject>? = null,
+                         refreshBells: Boolean = false): Schedule {
         val end = start.plusDays(6)
         val range = "startDate=$start&endDate=${end}T23:59:59"
         var days: List<JSONObject>? = null
@@ -170,18 +175,25 @@ class DnevnikApi(
             }
             entries
         }
-        val bells = if (records.any { normalizeLesson(it.first, it.second).let { l -> l.start.isBlank() || l.end.isBlank() } })
-            cachedBells ?: try {
+        val needsBells = records.any { (lesson, day) ->
+            val row = normalizeLesson(lesson, day, cachedBells.orEmpty())
+            !row.cancelled && (row.start.isBlank() || row.end.isBlank())
+        }
+        val bells = if (needsBells || refreshBells && records.any { (lesson, day) ->
+                val row = normalizeLesson(lesson, day)
+                !row.cancelled && (row.start.isBlank() || row.end.isBlank())
+            }) {
+            try {
                 optional("Расписание звонков", "edu-groups/${account.groupId}/timetables", token)?.let { table ->
                     parseRows("Расписание звонков", table, "Items", "items", "timetables").flatMap {
                         if (it.has("Items") || it.has("items")) it.array("Items").ifEmpty { it.array("items") } else listOf(it)
                     }
-                }.orEmpty()
+                }.orEmpty().ifEmpty { cachedBells.orEmpty() }
             } catch (e: ApiFailure) {
-                if (e.status != 422) throw e
-                log.add(Diagnostic("Расписание звонков · формат", 422, 0))
-                emptyList()
-            } else cachedBells.orEmpty()
+                if (e.status !in listOf(0, 422, 429) && e.status !in 500..599) throw e
+                cachedBells.orEmpty()
+            }
+        } else cachedBells.orEmpty()
         val rows = records.map { normalizeLesson(it.first, it.second, bells) }
             .filter { it.date in start.toString()..end.toString() }.distinctBy(Lesson::id).sortedWith(lessonOrder)
         val home = days?.takeIf { it.isNotEmpty() && it.all { d -> d.optJSONArray("homeworks") != null } }
@@ -191,7 +203,10 @@ class DnevnikApi(
 
     suspend fun grades(account: Account, date: LocalDate, lessons: List<Lesson>, token: String): List<Grade> {
         if (account.person.isBlank()) return emptyList()
-        val start = date.minusDays(29)
+        return grades(account, date.minusDays(29).toString(), date.toString(), lessons, token)
+    }
+
+    private suspend fun grades(account: Account, start: String, date: String, lessons: List<Lesson>, token: String): List<Grade> {
         val raw = parseRows("Оценки", fetch("Оценки", "persons/${account.person}/edu-groups/${account.groupId}/marks/$start/${date}T23:59:59", token), "marks")
         val known = lessons.associate { it.id to it.name }.toMutableMap()
         if (raw.any { it.optJSONObject("subject")?.text("name").isNullOrBlank() && it.identifier("lesson_str", "lesson") !in known }) {
@@ -209,12 +224,142 @@ class DnevnikApi(
         }.distinctBy(Grade::id).sortedByDescending(Grade::date)
     }
 
-    suspend fun homework(account: Account, date: LocalDate, token: String): List<Homework>? {
-        if (account.schoolId.isBlank()) return null
-        val reply = fetch("Домашние задания", "users/me/school/${account.schoolId}/homeworks?startDate=$date&endDate=${date.plusDays(6)}T23:59:59", token)
+    suspend fun teachers(account: Account, token: String): List<String> {
+        val raw = fetch("Преподаватели", "edu-groups/${account.groupId}/teachers", token)
+        return parseRows("Преподаватели", raw, "teachers").map { person ->
+            listOf(person.text("lastName"), person.text("firstName"), person.text("middleName")).filter(String::isNotBlank)
+                .joinToString(" ").ifBlank { person.text("shortName") }
+        }.filter(String::isNotBlank)
+    }
+
+    suspend fun topic(lesson: Lesson, token: String): String? {
+        if (!lesson.id.matches(Regex("[0-9]+"))) return null
+        val raw = fetch("Тема занятия", "lessons/${lesson.id}", token).responseRecord("lesson")
+        return raw?.text("topic", "lessonTopic", "title")?.takeIf { it.isNotBlank() && it != lesson.name }
+    }
+
+    suspend fun periods(account: Account, token: String): List<ReportingPeriod> {
+        val raw = fetch("Учебные периоды", "edu-groups/${account.groupId}/reporting-periods", token)
+        return parseRows("Учебные периоды", raw, "reportingPeriods").mapNotNull { item ->
+            val start = item.text("start").take(10)
+            val end = item.text("finish").take(10)
+            if (item.id().isBlank() || start > end ||
+                runCatching { LocalDate.parse(start); LocalDate.parse(end) }.isFailure) null
+            else ReportingPeriod(item.id(), item.text("name").ifBlank { "$start — $end" }, start, end)
+        }.distinctBy(ReportingPeriod::id).sortedWith(compareBy(ReportingPeriod::start, ReportingPeriod::end, ReportingPeriod::id))
+    }
+
+    suspend fun journal(account: Account, period: ReportingPeriod, date: String, lessons: List<Lesson>, token: String): PeriodAnalytics {
+        val end = minOf(date, period.end)
+        if (end < period.start) return PeriodAnalytics(marks = emptyList())
+        val marks = grades(account, period.start, end, lessons, token)
+        val official = try { finalGrades(account, period, token) } catch (e: ApiFailure) {
+            if (e.status == 401) throw e
+            null
+        }
+        return PeriodAnalytics(marks = marks, final = official)
+    }
+
+    suspend fun analytics(account: Account, period: ReportingPeriod, date: String, lessons: List<Lesson>, token: String): PeriodAnalytics = coroutineScope {
+        val end = minOf(date, period.end)
+        if (end < period.start) return@coroutineScope PeriodAnalytics()
+        val grades = async { limited { grades(account, period.start, end, lessons, token) } }
+        val final = async { limited { finalGrades(account, period, token) } }
+        val attendance = async { limited { attendance(account, period.start, end, lessons, token) } }
+        val ranks = async { limited { ranks(account, period.id, end, token) } }
+        PeriodAnalytics(grades.await(), final.await(), attendance.await(), ranks.await())
+    }
+
+    private suspend fun <T> limited(operation: suspend () -> T): T? = try { operation() }
+        catch (failure: ApiFailure) { if (failure.status in listOf(403, 404, 422)) null else throw failure }
+
+    private suspend fun finalGrades(account: Account, period: ReportingPeriod, token: String): List<Grade> {
+        val raw = fetch("Итоговые оценки", "persons/${account.person}/edu-groups/${account.groupId}/allfinalmarks", token)
+        val pack = (raw as? JSONObject)?.takeIf { it.optJSONArray("marks") != null && it.optJSONArray("works") != null }
+            ?: throw ApiFailure(422, "Итоговые оценки")
+        val works = pack.array("works").filter { it.id().isNotBlank() }.associateBy { it.id() }
+        val names = pack.array("subjects").associate { it.id() to it.text("name") }
+        return pack.array("marks").mapNotNull { mark ->
+            val value = mark.text("value", "textValue")
+            val work = works[mark.identifier("work_str", "work")] ?: return@mapNotNull null
+            val date = mark.text("date").take(10)
+            val assigned = work.identifier("reportingPeriodId_str", "reportingPeriodId", "reportingPeriod", "periodId")
+            val belongs = if (assigned.isBlank()) date in period.start..period.end else assigned == period.id
+            if (value.isBlank() || !belongs) null else
+                Grade(mark.id(), names[work.identifier("subjectId_str", "subjectId", "subject")] ?: "Предмет не указан", value, date)
+        }
+    }
+
+    private suspend fun attendance(account: Account, start: String, end: String, lessons: List<Lesson>, token: String): Map<String, Int> {
+        val raw = fetch("Посещаемость", "persons/${account.person}/lesson-log-entries?startDate=$start&endDate=${end}T23:59:59", token)
+        val pack = (raw as? JSONObject)?.takeIf { it.optJSONArray("logEntries") != null }
+            ?: throw ApiFailure(422, "Посещаемость")
+        val ids = lessons.filter { it.date in start..end }.map(Lesson::id).toSet() +
+            pack.array("lessons").filter { it.identifier("group_str", "group") == account.groupId }.map { it.id() }
+        return pack.array("logEntries").filter { it.identifier("lesson_str", "lesson") in ids }
+            .map { it.text("status") }.filter(String::isNotBlank).groupingBy { it }.eachCount()
+    }
+
+    private suspend fun ranks(account: Account, period: String, date: String, token: String): List<GroupRank> {
+        val raw = fetch("Рейтинг группы", "edu-groups/${account.groupId}/reporting-periods/$period/avg-marks/$date", token)
+        val people = parseRows("Рейтинг группы", raw, "averages")
+        val subjects = optionalRows("Предметы группы", "edu-groups/${account.groupId}/subjects", token, "subjects").orEmpty()
+        val names = subjects.associate { it.id() to it.text("name") }
+        val scores = mutableMapOf<String, MutableMap<String, Double>>()
+        for (person in people) {
+            val id = person.identifier("person_str", "person")
+            if (id.isBlank()) continue
+            for (mark in person.array("per-subject-averages")) {
+                val subject = mark.identifier("subject_str", "subject")
+                val grade = mark.text("avg-mark-value").replace(',', '.').toDoubleOrNull()
+                if (subject.isNotBlank() && grade != null && grade.isFinite()) {
+                    scores.getOrPut(subject) { mutableMapOf() }[id] = grade
+                }
+            }
+        }
+        return scores.mapNotNull { (subject, group) ->
+            val grade = group[account.person] ?: return@mapNotNull null
+            if (group.size < 2) null else GroupRank(subject, names[subject] ?: "Предмет не указан",
+                group.values.count { it > grade } + 1, group.size)
+        }.sortedBy(GroupRank::subject)
+    }
+
+    suspend fun homework(account: Account, date: LocalDate, token: String, supplemental: List<Homework>? = null): List<Homework>? {
+        val primary = if (account.schoolId.isBlank()) null else {
+            try {
+                parseHomework(fetch("Домашние задания",
+                    "users/me/school/${account.schoolId}/homeworks?startDate=$date&endDate=${date.plusDays(6)}T23:59:59", token))
+            } catch (e: ApiFailure) {
+                if (supplemental == null || e.status !in listOf(403, 404, 422)) throw e
+                null
+            }
+        }
+        var tasks = mergeHomework(primary, supplemental) ?: return null
+        val missing = tasks.filter(Homework::hasUnresolvedFiles).map(Homework::id).filter { it.toLongOrNull() != null }
+        for (batch in missing.chunked(25)) {
+            val extra = try {
+                homeworkByIds(batch, token)
+            } catch (e: ApiFailure) {
+                if (e.status == 401) throw e
+                break
+            } ?: break
+            tasks = mergeHomework(tasks, extra).orEmpty()
+        }
+        return tasks
+    }
+
+    suspend fun homeworkByIds(ids: List<String>, token: String): List<Homework>? {
+        val known = ids.filter { it.toLongOrNull() != null }
+        if (known.isEmpty()) return null
+        val query = known.joinToString("&") { "homeworkId=$it" }
+        return optional("Вложения заданий", "users/me/school/homeworks?$query", token)
+            ?.let(::parseHomework)?.filter { it.id in known }
+    }
+
+    private fun parseHomework(reply: Any): List<Homework> {
         val pack = reply.payloadPack("works", "homeworks", "homework") ?: reply as? JSONObject ?: JSONObject()
-        return parseRows("Домашние задания", reply, "works", "homeworks", "homework")
-            .map { normalizeHomework(it, pack) }.distinctBy(Homework::id)
+        return mergeHomework(parseRows("Домашние задания", reply, "works", "homeworks", "homework")
+            .map { normalizeHomework(it, pack) }, null).orEmpty()
     }
 }
 
@@ -232,13 +377,18 @@ internal fun JSONObject.array(key: String): List<JSONObject> {
     val array = optJSONArray(key) ?: return emptyList()
     return (0 until array.length()).mapNotNull { array.optJSONObject(it) }
 }
+private fun JSONObject.schoolOffsetSeconds(): Int? =
+    text("timeZone").toDoubleOrNull()?.takeIf { it in -14.0..14.0 }?.let { kotlin.math.round(it * 3600).toInt() }
+
 private fun JSONObject.scheduleLessons(): List<JSONObject> =
     if (has("lessons") && isNull("lessons")) emptyList() else rows("lessons", "Lessons")
 private fun Any.payloadPack(vararg keys: String, depth: Int = 0): JSONObject? {
     if (depth >= 5 || this !is JSONObject) return null
     if (keys.any { opt(it) is JSONArray }) return this
     for (key in listOf("data", "result", "response")) {
-        opt(key)?.payloadPack(*keys, depth = depth + 1)?.let { return it }
+        opt(key)?.payloadPack(*keys, depth = depth + 1)?.let { child ->
+            return JSONObject(toString()).apply { child.keys().forEach { put(it, child.opt(it)) } }
+        }
     }
     return null
 }
@@ -291,18 +441,26 @@ internal fun normalizeLesson(row: JSONObject, day: JSONObject, bells: List<JSONO
     val parsed = runCatching { LocalDate.parse(date) }.getOrNull()
     if (id.isBlank() || parsed == null) throw ApiFailure(422, "Расписание")
     val number = row.text("number", "lessonNumber", "LessonNumber").toIntOrNull() ?: 0
-    val fallback = bells.filter { bell ->
-        val days = bell.optJSONArray("DaysOfWeek")?.strings().orEmpty()
-        bell.optInt("LessonNumber") == number && (days.isEmpty() ||
-            days.any { it.equals(parsed.dayOfWeek.name, true) || it == (parsed.dayOfWeek.value % 7).toString() })
-    }.map { clocks(it.text("Start")).firstOrNull() to clocks(it.text("Finish")).firstOrNull() }.distinct().singleOrNull()
+    val timeSlots = bells.filter { it.optInt("LessonNumber") == number }
+    val localSlots = timeSlots.filter { bell ->
+        bell.optJSONArray("DaysOfWeek")?.strings().orEmpty().any {
+            it.equals(parsed.dayOfWeek.name, true) || it == (parsed.dayOfWeek.value % 7).toString()
+        }
+    }.ifEmpty {
+        timeSlots.filter { it.optJSONArray("DaysOfWeek")?.strings().orEmpty().isEmpty() }
+    }
+    val fallback = localSlots.mapNotNull { slot ->
+        val start = clocks(slot.text("Start")).firstOrNull()
+        val end = clocks(slot.text("Finish")).firstOrNull()
+        if (start != null && end != null && start < end) start to end else null
+    }.distinct().singleOrNull()
     val hours = clocks(row.text("hours"))
     val subject = day.array("subjects").firstOrNull { it.id() == row.identifier("subjectId_str", "subjectId", "subject_str", "subject") }
     val teacherIds = (row.optJSONArray("teachers_str") ?: row.optJSONArray("teachers"))?.strings().orEmpty().sorted()
     val teachers = day.array("teachers").associateBy { it.id() }
-    return Lesson(id, date, number,
-        row.optJSONObject("subject")?.text("name")?.takeIf(String::isNotBlank) ?: subject?.text("name")
-            ?: row.text("subjectName", "title").ifBlank { "Предмет не указан" },
+    val name = row.optJSONObject("subject")?.text("name")?.takeIf(String::isNotBlank) ?: subject?.text("name")
+        ?: row.text("subjectName", "title").ifBlank { "Предмет не указан" }
+    return Lesson(id, date, number, name,
         clocks(row.text("startTime", "start")).firstOrNull() ?: hours.getOrNull(0) ?: fallback?.first.orEmpty(),
         clocks(row.text("endTime", "finishTime", "finish", "end")).firstOrNull() ?: hours.getOrNull(1) ?: fallback?.second.orEmpty(),
         row.text("place", "room").ifBlank { row.optJSONObject("classroom")?.text("name").orEmpty() },
@@ -310,7 +468,7 @@ internal fun normalizeLesson(row: JSONObject, day: JSONObject, bells: List<JSONO
             t.text("shortName").ifBlank { listOf(t.text("lastName"), t.text("firstName"), t.text("middleName")).filter(String::isNotBlank).joinToString(" ") }
         }?.takeIf(String::isNotBlank) ?: "" }.trim(' ', ',').ifBlank { row.text("teacherName") },
         row.text("status").lowercase() in setOf("cancelled", "canceled") ||
-            row.optBoolean("isCancelled") || row.optBoolean("isCanceled"), teacherIds.takeIf(List<String>::isNotEmpty)?.joinToString(","))
+            row.optBoolean("isCancelled") || row.optBoolean("isCanceled"), teacherIds.takeIf(List<String>::isNotEmpty)?.joinToString(","), topic = row.text("topic", "lessonTopic", "title").takeIf { it.isNotBlank() && it != name })
 }
 
 internal fun normalizeHomework(row: JSONObject, pack: JSONObject): Homework {
@@ -325,30 +483,79 @@ internal fun normalizeHomework(row: JSONObject, pack: JSONObject): Homework {
     }
     val catalog = pack.array("files").filter { it.id().isNotBlank() }.associateBy { it.id() }
     val references = row.optJSONArray("files") ?: JSONArray()
+    val fileIds = (0 until references.length()).mapNotNull { index ->
+        val reference = references.opt(index)
+        when (reference) {
+            is JSONObject -> reference.id()
+            is String, is Number -> reference.toString()
+            else -> ""
+        }.takeIf { it.toLongOrNull() != null }
+    }.distinct()
     val files = (0 until references.length()).mapNotNull { index ->
         val reference = references.opt(index)
         val file = when (reference) {
             is JSONObject -> {
                 val original = catalog[reference.id()]
                 if (original == null) reference else JSONObject(original.toString()).apply {
-                    reference.keys().forEach { key -> put(key, reference.opt(key)) }
+                    reference.keys().forEach { key -> reference.opt(key)?.takeUnless {
+                        it == JSONObject.NULL || it is String && it.isBlank()
+                    }?.let { put(key, it) } }
                 }
             }
             is String, is Number -> catalog[reference.toString()]
             else -> null
         } ?: return@mapNotNull null
-        val url = file.text("downloadUrl", "pageUrl")
-        if (runCatching { URI(url).let { u -> u.scheme == "https" && u.host != null && u.userInfo == null } }.getOrDefault(false))
-            Attachment(file.text("name").ifBlank { "Вложение" }, url) else null
-    }.distinctBy(Attachment::url)
+        val direct = attachmentUrl(file.text("downloadUrl"))
+        val page = attachmentUrl(file.text("pageUrl"))
+        val url = direct ?: page ?: return@mapNotNull null
+        Attachment(file.text("name").ifBlank { "Вложение" }, url,
+            file.id().ifBlank { null }, page, direct != null, file.text("type").ifBlank { null })
+    }
     return Homework(id, subject?.text("name") ?: lesson?.optJSONObject("subject")?.text("name") ?: "Домашнее задание",
-        text, date, files, if (row.optBoolean("isImportant")) 1 else 0)
+        text, date, mergeAttachments(files), if (row.optBoolean("isImportant")) 1 else 0, fileIds)
+}
+
+private fun attachmentUrl(value: String): String? {
+    if (value.isBlank()) return null
+    val link = value.trim().replace(" ", "%20")
+    val absolute = when {
+        link.startsWith("//") -> "https:$link"
+        link.startsWith("/") -> "https://dnevnik.ru$link"
+        else -> link
+    }
+    val url = runCatching { URI(absolute) }.getOrNull() ?: return null
+    val host = url.host?.lowercase() ?: return null
+    if (url.userInfo != null) return null
+    return when {
+        url.scheme.equals("https", true) -> "https:" + absolute.substringAfter(':')
+        url.scheme.equals("http", true) && url.port in listOf(-1, 80) &&
+            (host == "dnevnik.ru" || host.endsWith(".dnevnik.ru")) ->
+            "https://${url.host}${url.rawPath.orEmpty()}" +
+                (url.rawQuery?.let { "?$it" } ?: "") + (url.rawFragment?.let { "#$it" } ?: "")
+        else -> null
+    }
+}
+
+private fun mergeAttachments(files: List<Attachment>): List<Attachment> {
+    val result = mutableListOf<Attachment>()
+    for (file in files) {
+        val index = result.indexOfFirst { it.url == file.url || file.id != null && it.id == file.id }
+        if (index < 0) result.add(file)
+        else {
+            val old = result[index]
+            val preferred = if (old.downloadAvailable || !file.downloadAvailable) old else file
+            result[index] = preferred.copy(id = preferred.id ?: old.id ?: file.id,
+                browserUrl = preferred.browserUrl ?: old.browserUrl ?: file.browserUrl,
+                fileType = preferred.fileType ?: old.fileType ?: file.fileType)
+        }
+    }
+    return result
 }
 
 internal fun mergeHomework(primary: List<Homework>?, supplemental: List<Homework>?): List<Homework>? {
     if (primary == null && supplemental == null) return null
-    val extra = supplemental.orEmpty().associateBy(Homework::id)
-    return (primary.orEmpty() + supplemental.orEmpty()).distinctBy(Homework::id).map { item ->
-        item.copy(attachments = (item.attachments + extra[item.id]?.attachments.orEmpty()).distinctBy(Attachment::url))
+    return (primary.orEmpty() + supplemental.orEmpty()).groupBy(Homework::id).values.map { items ->
+        items.first().copy(attachments = mergeAttachments(items.flatMap(Homework::attachments)),
+            fileIds = items.flatMap(Homework::fileIds).distinct())
     }
 }

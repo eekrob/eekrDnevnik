@@ -27,6 +27,53 @@ object ScheduleExport {
         context.startActivity(Intent.createChooser(intent, "Поделиться расписанием"))
     }
 
+    fun shareCalendar(context: Context, lessons: List<Lesson>, zone: java.time.ZoneId) {
+        val content = calendarDocument(lessons, zone)
+        if (content == null) {
+            android.widget.Toast.makeText(context, "Нет занятий с известным временем", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            val directory = File(context.cacheDir, "schedule").apply { mkdirs() }
+            val file = File(directory, "eekr-${UUID.randomUUID()}.ics").apply { writeText(content) }
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".export", file)
+            val intent = Intent(Intent.ACTION_SEND).setType("text/calendar").putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(Intent.createChooser(intent, "Передать события в календарь"))
+        }.onFailure {
+            android.widget.Toast.makeText(context, "Не удалось передать события", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    internal fun calendarDocument(lessons: List<Lesson>, zone: java.time.ZoneId): String? {
+        val time = java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'", java.util.Locale.ROOT)
+            .withZone(java.time.ZoneOffset.UTC)
+        val stamp = time.format(java.time.Instant.now())
+        fun escape(text: String): String = text.replace("\\", "\\\\").replace("\r\n", "\n")
+            .replace("\r", "\n").replace("\n", "\\n").replace(",", "\\,").replace(";", "\\;")
+        fun fold(line: String): String = buildString {
+            var bytes = 0
+            line.codePoints().forEachOrdered { code ->
+                val part = String(Character.toChars(code))
+                val size = part.toByteArray(Charsets.UTF_8).size
+                if (bytes + size > 75) { append("\r\n "); bytes = 1 }
+                append(part)
+                bytes += size
+            }
+        }
+        val events = lessons.distinctBy { it.id to it.date }.mapNotNull { lesson ->
+            val start = lesson.startAt(zone)
+            val end = lesson.endAt(zone)
+            if (lesson.cancelled || start == null || end == null || end <= start) null
+            else listOf("BEGIN:VEVENT", "UID:${escape(lesson.id)}-${lesson.date}@eekrDnevnik",
+                "DTSTAMP:$stamp", "DTSTART:${time.format(start)}", "DTEND:${time.format(end)}",
+                "SUMMARY:${escape(lesson.name)}", "LOCATION:${escape(lesson.room)}", "END:VEVENT")
+        }
+        if (events.isEmpty()) return null
+        return (listOf("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//eekrDnevnik//Schedule//RU") +
+            events.flatten() + "END:VCALENDAR").joinToString("\r\n", postfix = "\r\n", transform = ::fold)
+    }
+
     private fun prepare(context: Context, rows: List<Lesson>, pdf: Boolean): File? = runCatching {
         val width = 660
         val pageHeight = 860

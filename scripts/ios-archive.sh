@@ -21,7 +21,7 @@ trap cleanup EXIT
 umask 077
 mkdir -p "$base/out/ios"
 archive="$temp/eekrDnevnik.xcarchive"
-version="${EEKR_VERSION:-0.1.2}"
+version="${EEKR_VERSION:-0.1.6}"
 build="${EEKR_VERSION_CODE:-1}"
 group="${IOS_APP_GROUP:-group.com.eekrob.eekrdnevnik}"
 args=(MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" EEKR_APP_GROUP="$group")

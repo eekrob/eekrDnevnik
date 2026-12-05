@@ -3,11 +3,11 @@ import Foundation
 import WidgetKit
 
 enum WidgetMode: String, AppEnum {
-    case today, tomorrow, week, current, next, timer, grades, average, homework, changes, progress, dashboard
+    case today, tomorrow, week, current, next, timer, grades, scheduleGrades, average, homework, changes, progress, dashboard
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Раздел")
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
         .today: "Сегодня", .tomorrow: "Завтра", .week: "Неделя", .current: "Текущее занятие", .next: "Следующее занятие",
-        .timer: "Таймер", .grades: "Оценки", .average: "Средний балл", .homework: "Задания",
+        .timer: "Таймер", .grades: "Оценки", .scheduleGrades: "Расписание и оценки", .average: "Средний балл", .homework: "Задания",
         .changes: "Изменения", .progress: "Учебный день", .dashboard: "Сводка"
     ]
     var label: String {
@@ -19,6 +19,7 @@ enum WidgetMode: String, AppEnum {
         case .next: "Следующее занятие"
         case .timer: "Таймер"
         case .grades: "Оценки"
+        case .scheduleGrades: "Расписание и оценки"
         case .average: "Средний балл"
         case .homework: "Задания"
         case .changes: "Изменения"
@@ -65,6 +66,23 @@ struct WidgetPageIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         guard key.hasPrefix("widget.page."), key.count < 180 else { return .result() }
         WidgetSnapshot.defaults?.set(max(0, page), forKey: key)
+        WidgetCenter.shared.reloadTimelines(ofKind: "eekrDnevnik.widget")
+        return .result()
+    }
+}
+struct ToggleWidgetDay: AppIntent {
+    static let title: LocalizedStringResource = "Переключить день виджета"
+    static let isDiscoverable = false
+    @Parameter(title: "Профиль") var key: String
+
+    init() {}
+    init(_ key: String) { self.key = key }
+
+    func perform() async throws -> some IntentResult {
+        guard key.hasPrefix("widget.alternate."), key.count < 180 else { return .result() }
+        if let defaults = WidgetSnapshot.defaults {
+            defaults.set(!defaults.bool(forKey: key), forKey: key)
+        }
         WidgetCenter.shared.reloadTimelines(ofKind: "eekrDnevnik.widget")
         return .result()
     }

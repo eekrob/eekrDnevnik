@@ -1,0 +1,20 @@
+{
+  "range": {
+    "files": [
+      {"id_str":"900","name":"Рабочий лист.pdf","downloadUrl":"http://files.dnevnik.ru/material.pdf?sig=a%2Bb","pageUrl":"//dnevnik.ru/file/900"},
+      {"id_str":"901","name":"Фотография.png","downloadUrl":"//files.dnevnik.ru/lesson.png"},
+      {"id_str":"905","name":"Документ","pageUrl":"https://dnevnik.ru/file/905"}
+    ],
+    "data": {
+      "works": [
+        {"id_str":"42","text":"Прочитать","targetDate":"2026-12-05","files":[900,{"id_str":"901","downloadUrl":""},902]},
+        {"id_str":"42","text":"Прочитать","targetDate":"2026-12-05","files":[{"name":"Описание.txt","downloadUrl":"https://example.com/description.txt"}]},
+        {"id_str":"44","text":"Открыть файл","targetDate":"2026-12-05","files":[905,{"name":"Недоступный","downloadUrl":"http://example.com/file"}]}
+      ]
+    }
+  },
+  "byId": {
+    "works": [{"id_str":"42","files":[902]}],
+    "files": [{"id_str":"902","name":"Упражнение.docx","downloadUrl":"https://files.dnevnik.ru/exercise.docx"}]
+  }
+}

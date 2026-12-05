@@ -15,6 +15,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
     @Published private(set) var offline = false
     @Published private(set) var status = ""
     @Published private(set) var diagnostics = [Diagnostic]()
+    let downloads = StudyDownloads()
     @Published var route = "home"
     private var database: Storage?
     private let api = DnevnikClient()
@@ -34,7 +35,10 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             prefs = try db.get("preferences") ?? Preferences()
             setMode(defaults.string(forKey: "active.mode") ?? "none")
             #if DEBUG
-            if demo, defaults.string(forKey: "preview.route") == "schedule" { route = "schedule" }
+            if demo {
+                if defaults.string(forKey: "preview.route") == "schedule" { route = "schedule" }
+                if let theme = defaults.string(forKey: "preview.theme"), EekrPalette.names.contains(theme) { prefs.theme = theme }
+            }
             #endif
         } catch { status = "Локальное хранилище недоступно" }
     }
@@ -58,20 +62,21 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         defaults.set(mode, forKey: "active.mode")
         if demo { data = sample(prefs.clock.day(Date()), prefs.clock) }
         else if let key = account?.cacheKey ?? (manual ? "manual" : nil) {
-            data = (try? database?.get("snapshot-" + key)) ?? Snapshot()
+            let cached: Snapshot = (try? database?.get("snapshot-" + key)) ?? Snapshot()
+            data = account == nil ? cached : cached.withoutDemoData()
         } else { data = Snapshot() }
         if account?.groupId.isEmpty == true { status = "Дневник.ру не вернул доступную учебную группу" }
     }
 
-    func connect(_ token: String) async {
-        guard !busy, let database else { return }
+    @discardableResult func connect(_ token: String) async -> Bool {
+        guard !busy, let database else { return false }
         busy = true
         status = ""
         let id = generation
         defer { if generation == id { busy = false } }
         do {
             var discovered = try await api.account(token)
-            guard generation == id else { return }
+            guard generation == id else { return false }
             if let previous = accounts.first(where: { $0.id == discovered.id }),
                let group = discovered.groups.first(where: { $0.id == previous.groupId }) {
                 discovered.groupId = group.id
@@ -83,7 +88,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             accounts = updated
             choose(discovered.id)
             await refresh(force: true)
+            return true
         } catch is CancellationError {} catch { await report(error, generation: id) }
+        return false
     }
 
     func select(group id: String, school: String? = nil) {
@@ -108,6 +115,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         do {
             try Keychain.delete(account.id)
             try database.delete(owner: account.id)
+            downloads.clear(account.id)
             try StudyFiles.clear(account.id)
             let remaining = accounts.filter { $0.id != account.id }
             try database.put(remaining, key: "accounts", owner: "system")
@@ -175,10 +183,11 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             if extras && !errors.contains(where: { [0, 401, 429].contains($0.status) }) {
                 let lessons = updated.lessons
                 async let grades = api.grades(selected, today, clock, lessons, token)
-                async let homework = api.homework(selected, today, clock, token)
+                let supplemental = foundHomework
+                async let homework = api.homework(selected, today, clock, token, supplemental: supplemental)
                 do { foundGrades = try await grades }
                 catch let failure as ApiFailure { errors.append(failure) }
-                do { foundHomework = mergeHomework(try await homework, foundHomework) }
+                do { foundHomework = try await homework }
                 catch let failure as ApiFailure {
                     if ![403, 404].contains(failure.status) || foundHomework == nil { errors.append(failure) }
                 }
@@ -232,6 +241,79 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         offline = (error as? ApiFailure).map { [0, 429].contains($0.status) || $0.status >= 500 } ?? false
     }
 
+    func loadDirectory() async throws {
+        guard let account, !account.groupId.isEmpty, let token = Keychain.token(account.id) else { return }
+        let id = generation
+        let teachers = try await api.teachers(account, token)
+        guard generation == id else { throw CancellationError() }
+        edit { $0.directory = teachers }
+    }
+
+    func loadTopic(_ lesson: Lesson) async throws -> String? {
+        guard let account, let token = Keychain.token(account.id) else { return nil }
+        let id = generation
+        let topic = try await api.topic(lesson, token)
+        guard generation == id else { throw CancellationError() }
+        if let topic {
+            edit { data in
+                let week = prefs.clock.monday(lesson.date)
+                if let index = data.weeks[week]?.rows.firstIndex(where: { $0.id == lesson.id }) {
+                    data.weeks[week]?.rows[index].topic = topic
+                }
+            }
+        }
+        return topic
+    }
+
+    func reloadAttachment(_ task: String, _ file: Attachment, owner: String) async throws -> Attachment? {
+        guard let account, account.id == owner, let token = Keychain.token(owner) else { return nil }
+        let id = generation
+        let rows = try await api.homeworkByIDs([task], token)
+        guard generation == id else { throw CancellationError() }
+        let files = rows?.first?.attachments ?? []
+        return files.first { file.id != nil ? $0.id == file.id : $0.url == file.url || $0.name == file.name }
+    }
+
+    func loadPeriods() async throws {
+        guard let account, !account.groupId.isEmpty, let token = Keychain.token(account.id) else { return }
+        let id = generation
+        let periods = try await api.periods(account, prefs.clock, token)
+        guard generation == id else { throw CancellationError() }
+        edit { $0.reportingPeriods = periods }
+    }
+
+    func loadJournal(_ period: ReportingPeriod) async throws {
+        guard let account, !account.person.isEmpty, !account.groupId.isEmpty else {
+            throw ApiFailure(status: 404, endpoint: "Журнал оценок")
+        }
+        guard let token = Keychain.token(account.id) else { throw ApiFailure(status: 401, endpoint: "Журнал оценок") }
+        let id = generation
+        let report = try await api.journal(account, period, prefs.clock.day(Date()), data.lessons, token)
+        try Task.checkCancellation()
+        guard generation == id else { throw CancellationError() }
+        edit {
+            var cached = $0.analytics ?? [:]
+            var periodData = cached[period.id] ?? PeriodAnalytics()
+            periodData.marks = report.marks
+            periodData.final = report.final ?? periodData.final
+            cached[period.id] = periodData
+            $0.analytics = cached
+        }
+    }
+
+    func loadAnalytics(_ period: ReportingPeriod) async throws {
+        guard let account, !account.person.isEmpty, !account.groupId.isEmpty,
+              let token = Keychain.token(account.id) else { return }
+        let id = generation
+        let result = try await api.analytics(account, period, prefs.clock.day(Date()), data.lessons, token)
+        guard generation == id else { throw CancellationError() }
+        edit {
+            var cached = $0.analytics ?? [:]
+            cached[period.id] = result
+            $0.analytics = cached
+        }
+    }
+
     func edit(_ change: (inout Snapshot) -> Void) {
         guard linked else { return }
         var next = data
@@ -244,7 +326,10 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             data = next
             publish()
             let settings = prefs
-            Task { await StudyNotifications.plan(next, settings) }
+            Task {
+                await StudyNotifications.plan(next, settings)
+                if !settings.biometric { await LiveController.update(next, settings.clock) }
+            }
         } catch { status = "Не удалось сохранить изменение" }
     }
 
@@ -271,7 +356,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
 
     func importSettings(_ text: String) -> Bool {
         guard let value = try? JSONDecoder().decode(Preferences.self, from: Data(text.utf8)),
-              ["System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass"].contains(value.theme),
+              EekrPalette.names.contains(value.theme),
               (1...60).contains(value.leadMinutes), (0.45...1).contains(value.opacity),
               value.zone.isEmpty || TimeZone(identifier: value.zone) != nil,
               value.accent.isEmpty || (value.accent.count == 6 && UInt32(value.accent, radix: 16) != nil) else { return false }

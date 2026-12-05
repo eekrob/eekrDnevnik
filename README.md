@@ -13,7 +13,7 @@
 | eekrDnevnik.aab | Подписанный пакет для Google Play |
 | eekrDnevnik-unsigned.aab | Пакет для последующей подписи |
 | eekrDnevnik.ipa | Установка на устройства, разрешённые профилями Apple |
-| eekrDnevnik-unsigned.ipa | Пакет для подписания в артефактах Actions |
+| eekrDnevnik-unsigned.ipa | Пакет для последующей подписи приложения и виджета |
 
 [API](docs/API.md) · [Архитектура](docs/ARCHITECTURE.md) · [Подпись и CI](docs/BUILD.md) · [Статус функций](docs/STATUS.md) · [Дорожная карта](docs/ROADMAP.md)
 
