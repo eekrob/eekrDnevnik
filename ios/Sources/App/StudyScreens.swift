@@ -121,6 +121,11 @@ struct HomeworkScreen: View {
                             let attachment = task.attachments[index]
                             StudyAttachmentRow(file: attachment, owner: fileOwner, downloads: store.downloads)
                         }
+                        if task.hasUnresolvedFiles && task.attachments.allSatisfy(\.downloadAvailable) {
+                            EekrCaption("Дневник.ру пока не предоставил ссылку на вложение", tone: palette.warning)
+                            Button("Обновить вложения") { Task { await store.refresh(force: true) } }
+                                .buttonStyle(EekrButtonStyle()).disabled(store.busy)
+                        }
                         if task.id.hasPrefix("local-") {
                             Button("Удалить", role: .destructive) {
                                 store.edit { $0.localTasks.removeAll { $0.id == task.id }; $0.done.remove(task.id) }

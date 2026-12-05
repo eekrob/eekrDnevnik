@@ -112,6 +112,38 @@ class ApiCompatibilityTest {
         assertEquals(null, mergeHomework(null, null))
     }
 
+    @Test fun homeworkRecoversAttachmentIdsAndKeepsDownloadSeparateFromBrowser() = runBlocking {
+        val fixture = javaClass.getResourceAsStream("/homework-attachments.json")!!.bufferedReader().use { JSONObject(it.readText()) }
+        val requests = mutableListOf<String>()
+        val api = DnevnikApi(Transport { path, _ ->
+            requests += path
+            when {
+                path.startsWith("users/me/school/987/homeworks?") -> ApiReply(200, fixture.getJSONObject("range").toString())
+                path == "users/me/school/homeworks?homeworkId=42&homeworkId=44" -> ApiReply(200, fixture.getJSONObject("byId").toString())
+                else -> ApiReply(404, "")
+            }
+        }, retryDelay = {})
+        val account = Account("123", "456", "College", emptyList(), emptyList(), "987", "789")
+        val rows = api.homework(account, java.time.LocalDate.parse("2026-12-05"), "test").orEmpty()
+        val files = rows.first().attachments
+        assertEquals(listOf("Рабочий лист.pdf", "Фотография.png", "Описание.txt", "Упражнение.docx"), files.map(Attachment::name))
+        assertEquals("https://files.dnevnik.ru/material.pdf?sig=a%2Bb", files.first().url)
+        assertEquals("https://dnevnik.ru/file/900", files.first().browserUrl)
+        assertEquals(false, rows.first().hasUnresolvedFiles)
+        assertEquals(false, rows.last().attachments.single().downloadAvailable)
+        assertEquals(true, rows.last().hasUnresolvedFiles)
+        assertEquals(2, requests.size)
+
+        val limited = DnevnikApi(Transport { path, _ ->
+            if (path == "users/me/school/homeworks?homeworkId=42") ApiReply(200, fixture.getJSONObject("byId").toString())
+            else ApiReply(403, "")
+        }, retryDelay = {})
+        val supplemental = normalizeHomework(JSONObject("""{"id_str":"42","text":"Из расписания","files":[902]}"""), JSONObject())
+        val recovered = limited.homework(account, java.time.LocalDate.parse("2026-12-05"), "test", listOf(supplemental))!!.single()
+        assertEquals("Из расписания", recovered.text)
+        assertEquals("Упражнение.docx", recovered.attachments.single().name)
+    }
+
     @Test fun periodReportFiltersAttendanceAndUsesAuthorizedRank() = runBlocking {
         val fixture = javaClass.getResourceAsStream("/analytics.json")!!.bufferedReader().use { JSONObject(it.readText()) }
         val api = DnevnikApi(Transport { path, _ ->

@@ -312,13 +312,36 @@ actor DnevnikClient {
         }.sorted { $0.subject < $1.subject }
     }
 
-    func homework(_ account: Account, _ date: String, _ clock: StudyClock, _ token: String) async throws -> [Homework]? {
-        guard !account.schoolId.isEmpty else { return nil }
-        let end = clock.shift(date, 6)
-        let response = try await fetch("Домашние задания", "users/me/school/\(account.schoolId)/homeworks?startDate=\(date)&endDate=\(end)T23:59:59", token)
-        var seen = Set<String>()
+    func homework(_ account: Account, _ date: String, _ clock: StudyClock, _ token: String,
+                  supplemental: [Homework]? = nil) async throws -> [Homework]? {
+        var primary: [Homework]? = nil
+        if !account.schoolId.isEmpty {
+            let end = clock.shift(date, 6)
+            do {
+                let response = try await fetch("Домашние задания",
+                    "users/me/school/\(account.schoolId)/homeworks?startDate=\(date)&endDate=\(end)T23:59:59", token)
+                primary = try parseHomework(response)
+            } catch let failure as ApiFailure where supplemental != nil && [403, 404, 422].contains(failure.status) {}
+        }
+        guard var tasks = mergeHomework(primary, supplemental) else { return nil }
+        let missing = tasks.filter(\.hasUnresolvedFiles).map(\.id).filter { Int64($0) != nil }
+        for offset in stride(from: 0, to: missing.count, by: 25) {
+            let ids = missing.dropFirst(offset).prefix(25)
+            let query = ids.map { "homeworkId=\($0)" }.joined(separator: "&")
+            do {
+                guard let response = try await optional("Вложения заданий", "users/me/school/homeworks?\(query)", token) else { break }
+                let extra = try parseHomework(response).filter { ids.contains($0.id) }
+                tasks = mergeHomework(tasks, extra) ?? tasks
+            } catch let failure as ApiFailure where failure.status != 401 {
+                break
+            }
+        }
+        return tasks
+    }
+
+    private func parseHomework(_ response: Any) throws -> [Homework] {
         let pack = homeworkPack(response) ?? (response as? Record ?? [:])
-        return try rows(response, "works", "homeworks", "homework").map { normalizeHomework($0, pack) }.filter { seen.insert($0.id).inserted }
+        return mergeHomework(try rows(response, "works", "homeworks", "homework").map { normalizeHomework($0, pack) }, nil) ?? []
     }
 }
 
@@ -415,26 +438,63 @@ func normalizeHomework(_ raw: Record, _ pack: Record) -> Homework {
     let content = raw.text("text")
     let generated = "\(date)|\(subject)|\(content)".utf8.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
     let catalog = Dictionary(pack.array("files").filter { !$0.identifier.isEmpty }.map { ($0.identifier, $0) }, uniquingKeysWith: { first, _ in first })
-    var seenFiles = Set<String>()
-    let files = (raw["files"] as? [Any] ?? []).compactMap { reference -> Attachment? in
+    let references = raw["files"] as? [Any] ?? []
+    func identifier(_ reference: Any) -> String? {
+        let id = (reference as? Record)?.identifier ?? (reference as? String) ?? (reference as? NSNumber)?.stringValue
+        return id.flatMap { Int64($0) == nil ? nil : $0 }
+    }
+    let fileIds = references.compactMap(identifier)
+    let files = references.compactMap { reference -> Attachment? in
         let file: Record
         if let record = reference as? Record {
-            file = (catalog[record.identifier] ?? [:]).merging(record) { _, new in new }
-        } else if let id = reference as? String {
-            guard let found = catalog[id] else { return nil }
+            let known = record.filter { _, value in !(value is NSNull) && (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true }
+            file = (catalog[record.identifier] ?? [:]).merging(known) { _, new in new }
+        } else {
+            guard let id = identifier(reference), let found = catalog[id] else { return nil }
             file = found
-        } else if let id = reference as? NSNumber {
-            guard let found = catalog[id.stringValue] else { return nil }
-            file = found
-        } else { return nil }
+        }
+        let direct = attachmentURL(file.text("downloadUrl"))
+        let page = attachmentURL(file.text("pageUrl"))
+        guard let url = direct ?? page else { return nil }
         let name = file.text("name")
-        let value = file.text("downloadUrl", "pageUrl")
-        guard let url = URLComponents(string: value), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil, seenFiles.insert(value).inserted else { return nil }
-        return Attachment(name: name.isEmpty ? "Вложение" : name, url: value)
+        let id = file.identifier
+        return Attachment(name: name.isEmpty ? "Вложение" : name, url: url,
+                          id: id.isEmpty ? nil : id, browserUrl: page, browserOnly: direct == nil ? true : nil)
     }
     return Homework(id: raw.identifier.isEmpty ? String(generated, radix: 16) : raw.identifier,
                     subject: subject, text: content.isEmpty ? "Описание отсутствует" : content,
-                    date: date, attachments: files, priority: raw["isImportant"] as? Bool == true ? 1 : 0)
+                    date: date, attachments: mergeAttachments(files), priority: raw["isImportant"] as? Bool == true ? 1 : 0,
+                    fileIds: fileIds.isEmpty ? nil : fileIds)
+}
+
+private func attachmentURL(_ value: String) -> String? {
+    let link = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    let absolute: String
+    if link.hasPrefix("//") { absolute = "https:" + link }
+    else if link.hasPrefix("/") { absolute = "https://dnevnik.ru" + link }
+    else { absolute = link }
+    guard var url = URLComponents(string: absolute), let host = url.host?.lowercased(), !host.isEmpty,
+          url.user == nil, url.password == nil, let scheme = url.scheme?.lowercased() else { return nil }
+    if scheme == "http" {
+        guard host == "dnevnik.ru" || host.hasSuffix(".dnevnik.ru"), url.port == nil || url.port == 80 else { return nil }
+        url.port = nil
+    } else if scheme != "https" { return nil }
+    url.scheme = "https"
+    return url.string
+}
+
+private func mergeAttachments(_ files: [Attachment]) -> [Attachment] {
+    var result = [Attachment]()
+    for file in files {
+        if let index = result.firstIndex(where: { $0.url == file.url || (file.id != nil && $0.id == file.id) }) {
+            let old = result[index]
+            var preferred = old.downloadAvailable || !file.downloadAvailable ? old : file
+            preferred.id = preferred.id ?? old.id ?? file.id
+            preferred.browserUrl = preferred.browserUrl ?? old.browserUrl ?? file.browserUrl
+            result[index] = preferred
+        } else { result.append(file) }
+    }
+    return result
 }
 
 private func homeworkPack(_ raw: Any, depth: Int = 0) -> Record? {
@@ -449,13 +509,16 @@ private func homeworkPack(_ raw: Any, depth: Int = 0) -> Record? {
 }
 func mergeHomework(_ primary: [Homework]?, _ supplemental: [Homework]?) -> [Homework]? {
     guard primary != nil || supplemental != nil else { return nil }
-    let extra = Dictionary((supplemental ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let combined = (primary ?? []) + (supplemental ?? [])
+    let groups = Dictionary(grouping: combined, by: \.id)
     var seen = Set<String>()
-    return ((primary ?? []) + (supplemental ?? [])).compactMap { original in
-        guard seen.insert(original.id).inserted else { return nil }
+    return combined.compactMap { original in
+        guard seen.insert(original.id).inserted, let group = groups[original.id] else { return nil }
         var item = original
-        var urls = Set<String>()
-        item.attachments = (original.attachments + (extra[original.id]?.attachments ?? [])).filter { urls.insert($0.url).inserted }
+        item.attachments = mergeAttachments(group.flatMap(\.attachments))
+        var seenFiles = Set<String>()
+        let ids = group.flatMap { $0.fileIds ?? [] }.filter { seenFiles.insert($0).inserted }
+        item.fileIds = ids.isEmpty ? nil : ids
         return item
     }
 }

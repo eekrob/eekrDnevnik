@@ -180,10 +180,11 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             if extras && !errors.contains(where: { [0, 401, 429].contains($0.status) }) {
                 let lessons = updated.lessons
                 async let grades = api.grades(selected, today, clock, lessons, token)
-                async let homework = api.homework(selected, today, clock, token)
+                let supplemental = foundHomework
+                async let homework = api.homework(selected, today, clock, token, supplemental: supplemental)
                 do { foundGrades = try await grades }
                 catch let failure as ApiFailure { errors.append(failure) }
-                do { foundHomework = mergeHomework(try await homework, foundHomework) }
+                do { foundHomework = try await homework }
                 catch let failure as ApiFailure {
                     if ![403, 404].contains(failure.status) || foundHomework == nil { errors.append(failure) }
                 }

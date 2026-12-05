@@ -309,14 +309,14 @@ class DnevnikStore(private val context: Context) {
             if (extras && errors.none { it.status in listOf(0, 401, 429) }) {
                 supervisorScope {
                     val gradeJob = async { api.grades(account, today, data.lessons, token) }
-                    val homeworkJob = async { api.homework(account, today, token) }
+                    val homeworkJob = async { api.homework(account, today, token, home) }
                     try {
                         val grades = gradeJob.await()
                         if (data.optionalSync > 0) gradeChanges = grades.count { g -> data.grades.none { it.id == g.id && it.value == g.value } }
                         data = data.copy(grades = grades)
                         observed = true
                     } catch (e: ApiFailure) { errors += e }
-                    val found = try { mergeHomework(homeworkJob.await(), home) } catch (e: ApiFailure) {
+                    val found = try { homeworkJob.await() } catch (e: ApiFailure) {
                         if (e.status !in listOf(403, 404) || home == null) errors += e
                         home
                     } ?: home

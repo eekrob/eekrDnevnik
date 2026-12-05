@@ -37,11 +37,16 @@ import kotlin.math.ceil
     val id: String, val subject: String, val value: String, val date: String,
     val weight: Double? = null, val included: Boolean = true
 )
-@Serializable data class Attachment(val name: String, val url: String)
+@Serializable data class Attachment(
+    val name: String, val url: String, val id: String? = null,
+    val browserUrl: String? = null, val downloadAvailable: Boolean = true
+)
 @Serializable data class Homework(
     val id: String, val subject: String, val text: String, val date: String,
-    val attachments: List<Attachment> = emptyList(), val priority: Int = 0
-)
+    val attachments: List<Attachment> = emptyList(), val priority: Int = 0, val fileIds: List<String> = emptyList()
+) {
+    val hasUnresolvedFiles get() = fileIds.any { id -> attachments.none { it.id == id && it.downloadAvailable } }
+}
 @Serializable data class Change(val date: Long, val kinds: List<String>, val before: Lesson?, val after: Lesson?)
 @Serializable data class Week(val source: String, val rows: List<Lesson>, val fetched: Long)
 @Serializable data class Diagnostic(val method: String, val status: Int, val durationMs: Long)

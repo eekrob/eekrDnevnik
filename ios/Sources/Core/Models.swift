@@ -41,7 +41,14 @@ struct Grade: Codable, Identifiable, Sendable {
     var weight: Double? = nil
     var included = true
 }
-struct Attachment: Codable, Sendable { let name: String; let url: String }
+struct Attachment: Codable, Sendable {
+    let name: String
+    let url: String
+    var id: String? = nil
+    var browserUrl: String? = nil
+    var browserOnly: Bool? = nil
+    var downloadAvailable: Bool { browserOnly != true }
+}
 struct Homework: Codable, Identifiable, Sendable {
     let id: String
     let subject: String
@@ -49,6 +56,10 @@ struct Homework: Codable, Identifiable, Sendable {
     let date: String
     var attachments = [Attachment]()
     var priority = 0
+    var fileIds: [String]? = nil
+    var hasUnresolvedFiles: Bool {
+        (fileIds ?? []).contains { id in !attachments.contains { $0.id == id && $0.downloadAvailable } }
+    }
 }
 struct Change: Codable, Identifiable, Sendable {
     let date: Int64

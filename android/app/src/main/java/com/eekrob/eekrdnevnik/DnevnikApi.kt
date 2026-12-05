@@ -313,12 +313,36 @@ class DnevnikApi(
         }.sortedBy(GroupRank::subject)
     }
 
-    suspend fun homework(account: Account, date: LocalDate, token: String): List<Homework>? {
-        if (account.schoolId.isBlank()) return null
-        val reply = fetch("Домашние задания", "users/me/school/${account.schoolId}/homeworks?startDate=$date&endDate=${date.plusDays(6)}T23:59:59", token)
+    suspend fun homework(account: Account, date: LocalDate, token: String, supplemental: List<Homework>? = null): List<Homework>? {
+        val primary = if (account.schoolId.isBlank()) null else {
+            try {
+                parseHomework(fetch("Домашние задания",
+                    "users/me/school/${account.schoolId}/homeworks?startDate=$date&endDate=${date.plusDays(6)}T23:59:59", token))
+            } catch (e: ApiFailure) {
+                if (supplemental == null || e.status !in listOf(403, 404, 422)) throw e
+                null
+            }
+        }
+        var tasks = mergeHomework(primary, supplemental) ?: return null
+        val missing = tasks.filter(Homework::hasUnresolvedFiles).map(Homework::id).filter { it.toLongOrNull() != null }
+        for (batch in missing.chunked(25)) {
+            val query = batch.joinToString("&") { "homeworkId=$it" }
+            val extra = try {
+                optional("Вложения заданий", "users/me/school/homeworks?$query", token)?.let(::parseHomework)
+            } catch (e: ApiFailure) {
+                if (e.status == 401) throw e
+                break
+            } ?: break
+            val known = extra.filter { it.id in batch }
+            tasks = mergeHomework(tasks, known).orEmpty()
+        }
+        return tasks
+    }
+
+    private fun parseHomework(reply: Any): List<Homework> {
         val pack = reply.payloadPack("works", "homeworks", "homework") ?: reply as? JSONObject ?: JSONObject()
-        return parseRows("Домашние задания", reply, "works", "homeworks", "homework")
-            .map { normalizeHomework(it, pack) }.distinctBy(Homework::id)
+        return mergeHomework(parseRows("Домашние задания", reply, "works", "homeworks", "homework")
+            .map { normalizeHomework(it, pack) }, null).orEmpty()
     }
 }
 
@@ -345,7 +369,9 @@ private fun Any.payloadPack(vararg keys: String, depth: Int = 0): JSONObject? {
     if (depth >= 5 || this !is JSONObject) return null
     if (keys.any { opt(it) is JSONArray }) return this
     for (key in listOf("data", "result", "response")) {
-        opt(key)?.payloadPack(*keys, depth = depth + 1)?.let { return it }
+        opt(key)?.payloadPack(*keys, depth = depth + 1)?.let { child ->
+            return JSONObject(toString()).apply { child.keys().forEach { put(it, child.opt(it)) } }
+        }
     }
     return null
 }
@@ -440,30 +466,78 @@ internal fun normalizeHomework(row: JSONObject, pack: JSONObject): Homework {
     }
     val catalog = pack.array("files").filter { it.id().isNotBlank() }.associateBy { it.id() }
     val references = row.optJSONArray("files") ?: JSONArray()
+    val fileIds = (0 until references.length()).mapNotNull { index ->
+        val reference = references.opt(index)
+        when (reference) {
+            is JSONObject -> reference.id()
+            is String, is Number -> reference.toString()
+            else -> ""
+        }.takeIf { it.toLongOrNull() != null }
+    }.distinct()
     val files = (0 until references.length()).mapNotNull { index ->
         val reference = references.opt(index)
         val file = when (reference) {
             is JSONObject -> {
                 val original = catalog[reference.id()]
                 if (original == null) reference else JSONObject(original.toString()).apply {
-                    reference.keys().forEach { key -> put(key, reference.opt(key)) }
+                    reference.keys().forEach { key -> reference.opt(key)?.takeUnless {
+                        it == JSONObject.NULL || it is String && it.isBlank()
+                    }?.let { put(key, it) } }
                 }
             }
             is String, is Number -> catalog[reference.toString()]
             else -> null
         } ?: return@mapNotNull null
-        val url = file.text("downloadUrl", "pageUrl")
-        if (runCatching { URI(url).let { u -> u.scheme == "https" && u.host != null && u.userInfo == null } }.getOrDefault(false))
-            Attachment(file.text("name").ifBlank { "Вложение" }, url) else null
-    }.distinctBy(Attachment::url)
+        val direct = attachmentUrl(file.text("downloadUrl"))
+        val page = attachmentUrl(file.text("pageUrl"))
+        val url = direct ?: page ?: return@mapNotNull null
+        Attachment(file.text("name").ifBlank { "Вложение" }, url,
+            file.id().ifBlank { null }, page, direct != null)
+    }
     return Homework(id, subject?.text("name") ?: lesson?.optJSONObject("subject")?.text("name") ?: "Домашнее задание",
-        text, date, files, if (row.optBoolean("isImportant")) 1 else 0)
+        text, date, mergeAttachments(files), if (row.optBoolean("isImportant")) 1 else 0, fileIds)
+}
+
+private fun attachmentUrl(value: String): String? {
+    if (value.isBlank()) return null
+    val link = value.trim().replace(" ", "%20")
+    val absolute = when {
+        link.startsWith("//") -> "https:$link"
+        link.startsWith("/") -> "https://dnevnik.ru$link"
+        else -> link
+    }
+    val url = runCatching { URI(absolute) }.getOrNull() ?: return null
+    val host = url.host?.lowercase() ?: return null
+    if (url.userInfo != null) return null
+    return when {
+        url.scheme.equals("https", true) -> "https:" + absolute.substringAfter(':')
+        url.scheme.equals("http", true) && url.port in listOf(-1, 80) &&
+            (host == "dnevnik.ru" || host.endsWith(".dnevnik.ru")) ->
+            "https://${url.host}${url.rawPath.orEmpty()}" +
+                (url.rawQuery?.let { "?$it" } ?: "") + (url.rawFragment?.let { "#$it" } ?: "")
+        else -> null
+    }
+}
+
+private fun mergeAttachments(files: List<Attachment>): List<Attachment> {
+    val result = mutableListOf<Attachment>()
+    for (file in files) {
+        val index = result.indexOfFirst { it.url == file.url || file.id != null && it.id == file.id }
+        if (index < 0) result.add(file)
+        else {
+            val old = result[index]
+            val preferred = if (old.downloadAvailable || !file.downloadAvailable) old else file
+            result[index] = preferred.copy(id = preferred.id ?: old.id ?: file.id,
+                browserUrl = preferred.browserUrl ?: old.browserUrl ?: file.browserUrl)
+        }
+    }
+    return result
 }
 
 internal fun mergeHomework(primary: List<Homework>?, supplemental: List<Homework>?): List<Homework>? {
     if (primary == null && supplemental == null) return null
-    val extra = supplemental.orEmpty().associateBy(Homework::id)
-    return (primary.orEmpty() + supplemental.orEmpty()).distinctBy(Homework::id).map { item ->
-        item.copy(attachments = (item.attachments + extra[item.id]?.attachments.orEmpty()).distinctBy(Attachment::url))
+    return (primary.orEmpty() + supplemental.orEmpty()).groupBy(Homework::id).values.map { items ->
+        items.first().copy(attachments = mergeAttachments(items.flatMap(Homework::attachments)),
+            fileIds = items.flatMap(Homework::fileIds).distinct())
     }
 }

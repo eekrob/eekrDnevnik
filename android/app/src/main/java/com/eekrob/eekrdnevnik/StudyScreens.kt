@@ -130,6 +130,10 @@ import java.time.LocalDate
                     if (row.priority > 0) Caption("Приоритет", Eekr.current.warning)
                     Caption(row.date.ifBlank { "Без срока" } + if (row.id.startsWith("local-")) " · Личное" else "")
                     row.attachments.forEach { file -> key(owner, file.url) { StudyAttachmentRow(file, owner, store.downloads) } }
+                    if (row.hasUnresolvedFiles && row.attachments.none { !it.downloadAvailable }) {
+                        Caption("Дневник.ру пока не предоставил ссылку на вложение", Eekr.current.warning)
+                        EekrButton("Обновить вложения", enabled = !state.busy) { scope.launch { store.refresh(force = true) } }
+                    }
                     if (row.id.startsWith("local-")) TextButton({ scope.launch {
                         store.editData { data -> data.copy(localTasks = data.localTasks.filterNot { it.id == row.id }, done = data.done - row.id) }
                     } }) { Text("Удалить") }

@@ -65,6 +65,7 @@ object StudyFiles {
     }
 
     suspend fun download(context: Context, owner: String, attachment: Attachment, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
+        check(attachment.downloadAvailable) { "Открой файл в браузере" }
         var url = URL(attachment.url)
         repeat(6) {
             check(url.protocol == "https" && url.host.isNotBlank() && url.userInfo == null) { "Некорректная ссылка" }
@@ -164,7 +165,7 @@ class StudyDownloads(private val context: Context) {
     var preview by remember(file.url, owner) { mutableStateOf<File?>(null) }
     var message by remember(file.url, owner) { mutableStateOf("") }
     Text(file.name)
-    when (current) {
+    if (file.downloadAvailable) when (current) {
         is StudyDownloads.Status.Running -> {
             val fraction = current.progress
             if (fraction != null) LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
@@ -183,7 +184,7 @@ class StudyDownloads(private val context: Context) {
         }
     }
     if (browser) EekrButton("Открыть в браузере") {
-        val uri = Uri.parse(file.url)
+        val uri = Uri.parse(file.browserUrl ?: file.url)
         if (uri.scheme == "https") runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
     }
     if (message.isNotBlank()) Caption(message, Eekr.current.error)

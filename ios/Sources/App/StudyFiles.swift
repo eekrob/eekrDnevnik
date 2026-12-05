@@ -37,7 +37,7 @@ enum StudyFiles {
     }
     static func remove(_ url: URL) throws { try FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
     @MainActor static func download(_ attachment: Attachment, owner: String, progress: @escaping @Sendable (Double?) -> Void) async throws -> URL {
-        guard let url = URL(string: attachment.url), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { throw StudyFileError.invalidLink }
+        guard attachment.downloadAvailable, let url = URL(string: attachment.url), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { throw StudyFileError.invalidLink }
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
@@ -177,8 +177,8 @@ struct StudyAttachmentRow: View {
                 default:
                     downloadButton("Скачать")
                 }
-            } else { downloadButton("Скачать") }
-            if showsBrowser, let url = URL(string: file.url), url.scheme == "https" {
+            } else if file.downloadAvailable { downloadButton("Скачать") }
+            if showsBrowser, let url = URL(string: file.browserUrl ?? file.url), url.scheme == "https" {
                 Link("Открыть в браузере", destination: url).buttonStyle(EekrButtonStyle())
             }
         }

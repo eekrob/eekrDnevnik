@@ -41,6 +41,39 @@ final class ApiCompatibilityTests: XCTestCase {
         XCTAssertNil(mergeHomework(nil, nil))
     }
 
+    func testHomeworkRecoversAttachmentIdsAndKeepsDownloadSeparateFromBrowser() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let input = try Data(contentsOf: root.appendingPathComponent("shared/fixtures/homework-attachments.json"))
+        let fixture = try XCTUnwrap(try JSONSerialization.jsonObject(with: input) as? Record)
+        let range = try JSONSerialization.data(withJSONObject: XCTUnwrap(fixture["range"]))
+        let byId = try JSONSerialization.data(withJSONObject: XCTUnwrap(fixture["byId"]))
+        let client = DnevnikClient(transport: { path, _ in
+            if path.hasPrefix("users/me/school/987/homeworks?") { return ApiReply(status: 200, body: range) }
+            if path == "users/me/school/homeworks?homeworkId=42&homeworkId=44" { return ApiReply(status: 200, body: byId) }
+            return ApiReply(status: 404, body: Data())
+        }, delay: { _ in })
+        let account = Account(id: "123", person: "456", name: "College", groups: [], schools: [], schoolId: "987", groupId: "789")
+        let clock = StudyClock(zone: .gmt)
+        let rows = try await client.homework(account, "2026-12-05", clock, "test") ?? []
+        let files = try XCTUnwrap(rows.first?.attachments)
+        XCTAssertEqual(files.map(\.name), ["Рабочий лист.pdf", "Фотография.png", "Описание.txt", "Упражнение.docx"])
+        XCTAssertEqual(files.first?.url, "https://files.dnevnik.ru/material.pdf?sig=a%2Bb")
+        XCTAssertEqual(files.first?.browserUrl, "https://dnevnik.ru/file/900")
+        XCTAssertEqual(rows.first?.hasUnresolvedFiles, false)
+        XCTAssertEqual(rows.last?.attachments.count, 1)
+        XCTAssertEqual(rows.last?.attachments.first?.downloadAvailable, false)
+        XCTAssertEqual(rows.last?.hasUnresolvedFiles, true)
+
+        let limited = DnevnikClient(transport: { path, _ in
+            if path == "users/me/school/homeworks?homeworkId=42" { return ApiReply(status: 200, body: byId) }
+            return ApiReply(status: 403, body: Data())
+        }, delay: { _ in })
+        let supplemental = normalizeHomework(["id_str": "42", "text": "Из расписания", "files": [902]], [:])
+        let recovered = try await limited.homework(account, "2026-12-05", clock, "test", supplemental: [supplemental])
+        XCTAssertEqual(recovered?.first?.text, "Из расписания")
+        XCTAssertEqual(recovered?.first?.attachments.first?.name, "Упражнение.docx")
+    }
+
     func testPeriodReportFiltersAttendanceAndUsesAuthorizedRank() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let input = try Data(contentsOf: root.appendingPathComponent("shared/fixtures/analytics.json"))
