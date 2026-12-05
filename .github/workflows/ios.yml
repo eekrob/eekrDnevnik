@@ -10,6 +10,9 @@ on:
         type: string
         required: false
         default: '0.1.2'
+      source_ref:
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -23,6 +26,8 @@ jobs:
       EEKR_VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
