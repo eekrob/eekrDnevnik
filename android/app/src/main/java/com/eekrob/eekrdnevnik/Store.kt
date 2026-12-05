@@ -239,23 +239,33 @@ class DnevnikStore(private val context: Context) {
     }
 
     suspend fun refresh(date: LocalDate? = null, force: Boolean = false, horizon: Int = 1) = lock.withLock {
-        val selected = mutable.value.account ?: return@withLock
+        val beforeRefresh = mutable.value
+        val selected = beforeRefresh.account ?: return@withLock
         if (selected.groupId.isBlank()) return@withLock
         if (date == null) {
-            try { restoreSchoolZone(mutable.value, selected, force) }
+            try { restoreSchoolZone(beforeRefresh, selected, force) }
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { mutable.value = mutable.value.copy(status = "Не удалось сохранить часовой пояс") }
         }
         val initial = mutable.value
         val account = initial.account ?: return@withLock
-        val today = LocalDate.now(initial.zoneId())
+        val zone = initial.zoneId()
+        val zoneChanged = beforeRefresh.zoneId() != zone
+        val today = LocalDate.now(zone)
         val selectedDate = date ?: today
         val first = monday(selectedDate)
         val requested = (0..horizon.coerceIn(0, 4)).map { first.plusWeeks(it.toLong()) }
         val now = System.currentTimeMillis()
         val weeks = requested.filter { force || now - (initial.data.weeks[it.toString()]?.fetched ?: 0) > 600_000 }
         val extras = date == null && (force || now - initial.data.optionalSync > 1_200_000)
-        if (weeks.isEmpty() && !extras) return@withLock
+        if (weeks.isEmpty() && !extras) {
+            if (zoneChanged) {
+                Notifications.plan(context, initial)
+                Notifications.updateLive(context, initial)
+                DnevnikWidget().updateAllSafely(context)
+            }
+            return@withLock
+        }
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) }
         if (token == null) {
             fail(ApiFailure(401, "Профиль"))
@@ -325,7 +335,7 @@ class DnevnikStore(private val context: Context) {
             val failure = errors.firstOrNull { it.status == 401 } ?: errors.firstOrNull()
             mutable.value = mutable.value.copy(data = data, status = failure?.message.orEmpty(), diagnostic = api.diagnostics(),
                 offline = errors.any { it.status in listOf(0, 429) || it.status >= 500 })
-            if (observed) {
+            if (observed || zoneChanged) {
                 val state = mutable.value
                 Notifications.plan(context, state)
                 if (state.prefs.notifications && !state.prefs.quiet) {
@@ -347,11 +357,14 @@ class DnevnikStore(private val context: Context) {
     }
 
     suspend fun updatePrefs(update: (Preferences) -> Preferences) = lock.withLock {
-        val next = update(mutable.value.prefs)
+        val current = mutable.value
+        val next = update(current.prefs)
         prefsFile.edit().putString("prefs", json.encodeToString(next)).apply()
-        mutable.value = mutable.value.copy(prefs = next)
+        val newState = current.copy(prefs = next)
+        mutable.value = newState
         if (next.biometric) Notifications.stopLive(context)
-        Notifications.plan(context, mutable.value)
+        else if (current.zoneId() != newState.zoneId()) Notifications.updateLive(context, newState)
+        Notifications.plan(context, newState)
         DnevnikWidget().updateAllSafely(context)
     }
 
