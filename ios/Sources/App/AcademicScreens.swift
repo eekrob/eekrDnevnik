@@ -225,6 +225,10 @@ struct SyncSettings: View {
             EekrMenu("Режим", value: (store.prefs.syncMode ?? .automatic).label) {
                 ForEach(SyncMode.allCases, id: \.self) { mode in Button(mode.label) { store.configure { $0.syncMode = mode }; BackgroundSync.plan() } }
             }
+            EekrMenu("Офлайн · недель расписания", value: String(store.prefs.offlineWeeks ?? 2)) {
+                ForEach(1...5, id: \.self) { count in Button(String(count)) { store.configure { $0.offlineWeeks = count } } }
+            }
+            Button("Предзагрузить учебные данные") { Task { await store.refresh(force: true, horizon: (store.prefs.offlineWeeks ?? 2) - 1) } }.buttonStyle(EekrButtonStyle()).disabled(store.busy || store.account == nil)
             EekrCaption("Фоновое обновление зависит от iOS; без push новые данные обнаруживаются при синхронизации.")
             ForEach(SyncSection.allCases, id: \.self) { section in
                 let state = store.data.section(section)
@@ -290,6 +294,14 @@ struct AcademicSettings: View {
                     ForEach(0..<24, id: \.self) { hour in Button(String(format: "%02d:00", hour)) { store.configure { $0.quietEnd = hour } } }
                 }
             }
+            Toggle("Ежедневная сводка", isOn: Binding(get: { store.prefs.dailySummary == true }, set: { v in store.configure { $0.dailySummary = v } }))
+            Toggle("Еженедельная сводка (воскресенье)", isOn: Binding(get: { store.prefs.weeklySummary == true }, set: { v in store.configure { $0.weeklySummary = v } }))
+            EekrMenu("Время сводки", value: String(format: "%02d:00", store.prefs.summaryHour ?? 18)) {
+                ForEach(0..<24, id: \.self) { hour in Button(String(format: "%02d:00", hour)) { store.configure { $0.summaryHour = hour } } }
+            }
+            EekrMenu("Задания · напоминать до конца дня", value: "\(store.prefs.homeworkLead ?? 60) мин") {
+                ForEach([15, 30, 60, 180, 1440], id: \.self) { value in Button("\(value) мин") { store.configure { $0.homeworkLead = value } } }
+            }
             Toggle("Объединять новые оценки", isOn: Binding(get: { store.prefs.groupGradeNotifications == true }, set: { v in store.configure { $0.groupGradeNotifications = v } }))
             ForEach(EventCategory.allCases, id: \.self) { category in
                 Toggle("Уведомлять · " + category.label, isOn: Binding(get: { (store.prefs.enabledEvents ?? EventCategory.allCases).contains(category) }, set: { enabled in
@@ -303,6 +315,7 @@ struct AcademicSettings: View {
             }
             Toggle("Скрывать детали уведомлений", isOn: Binding(get: { store.prefs.hideEventDetails != false }, set: { value in store.configure { $0.hideEventDetails = value } }))
             Button("Тестовое уведомление") { Task { await StudyNotifications.test() } }.buttonStyle(EekrButtonStyle())
+            Button("Системные настройки уведомлений") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }.buttonStyle(EekrButtonStyle())
         }
     }
 }

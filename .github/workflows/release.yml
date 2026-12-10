@@ -130,5 +130,7 @@ jobs:
           done
           awk -v heading="## $EEKR_TAG" '$0 == heading { section = 1; next } section && /^## / { exit } section' CHANGELOG.md > out/release-notes.md
           printf '\n## Установка\n\n- Android. %s\n- iOS. %s\n\n[Установка и вход](https://github.com/eekrob/eekrDnevnik/blob/%s/docs/INSTALL.md)\n' "$android" "$ios" "$source_ref" >> out/release-notes.md
+          title="eekrDnevnik $EEKR_TAG"
+          if [[ "$EEKR_TAG" == v0.2.0 ]]; then title="$title — Academic & Liquid Glass Update"; fi
           gh release create "$EEKR_TAG" "$android_package" "$ios_package" --target "$source_ref" \
-            --title "eekrDnevnik $EEKR_TAG — Academic & Liquid Glass Update" --notes-file out/release-notes.md "${flags[@]}"
+            --title "$title" --notes-file out/release-notes.md "${flags[@]}"

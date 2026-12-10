@@ -165,3 +165,9 @@ fun PeriodAnalytics.merge(incoming: PeriodAnalytics) = PeriodAnalytics(
     incoming.marks?.let { mergeGrades(marks.orEmpty(), it) } ?: marks,
     incoming.final?.let { mergeGrades(final.orEmpty(), it) } ?: final, incoming.attendance ?: attendance, incoming.ranks ?: ranks
 )
+
+fun nextSummary(now: java.time.Instant, zone: java.time.ZoneId, hour: Int, weekly: Boolean): java.time.Instant? {
+    val today = now.atZone(zone).toLocalDate()
+    return (0L..7L).map { today.plusDays(it) }.filter { !weekly || it.dayOfWeek == java.time.DayOfWeek.SUNDAY }
+        .map { it.atTime(hour.coerceIn(0,23), 0).atZone(zone).toInstant() }.firstOrNull { it > now }
+}

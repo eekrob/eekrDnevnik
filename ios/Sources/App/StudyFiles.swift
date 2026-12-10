@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import QuickLook
 import CryptoKit
+import VisionKit
 
 enum StudyFiles {
     static let limit: Int64 = 100 * 1024 * 1024
@@ -287,6 +288,8 @@ struct StudyFilesScreen: View {
     @State private var files: [URL] = []
     @State private var query = ""
     @State private var importing = false
+    @State private var scanning = false
+    @State private var recognize = false
     @State private var preview: URL?
     @State private var message = ""
     private var visibleFiles: [URL] {
@@ -306,6 +309,10 @@ struct StudyFilesScreen: View {
                     }
                 }
                 EekrField(label: "Поиск по названию", value: $query)
+                if VNDocumentCameraViewController.isSupported {
+                    Toggle("Распознавать текст скана", isOn: $recognize)
+                    Button("Сканировать конспект в PDF") { scanning = true }.buttonStyle(EekrButtonStyle())
+                }
                 Button { importing = true } label: { Label("Добавить файл", systemImage: "plus") }.buttonStyle(EekrButtonStyle(emphasized: true))
                 if !message.isEmpty { EekrCaption(message, tone: palette.error) }
                 if files.isEmpty { EekrEmpty(title: "Файлов пока нет", detail: "Скачай вложение из задания или добавь свой документ.") }
@@ -329,6 +336,18 @@ struct StudyFilesScreen: View {
             .onAppear { reload() }
             .onReceive(downloads.$transfers) { _ in reload() }
             .quickLookPreview($preview)
+            .sheet(isPresented: $scanning) {
+                DocumentScanner { scan in
+                    scanning = false
+                    guard let scan else { return }
+                    let recognizeText = recognize
+                    Task {
+                        do { try await Task.detached { try DocumentScan.save(scan, owner: owner, recognize: recognizeText) }.value; message = "" }
+                        catch { message = "Не удалось обработать скан" }
+                        reload()
+                    }
+                }
+            }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 do {
                     for url in try result.get() {

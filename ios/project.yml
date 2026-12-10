@@ -49,6 +49,7 @@ targets:
             CFBundleURLSchemes: [eekrdnevnik]
         UIAppFonts: [Unbounded.ttf, Inter.ttf, JetBrainsMono.ttf]
         UILaunchScreen: {}
+        NSCameraUsageDescription: Сканирование конспектов в локальную PDF-библиотеку.
         NSFaceIDUsageDescription: Face ID защищает доступ к локальным учебным данным.
         NSCalendarsWriteOnlyAccessUsageDescription: Сохраняет выбранные занятия в системный календарь.
         BGTaskSchedulerPermittedIdentifiers: [$(EEKR_IOS_BUNDLE_ID).refresh]

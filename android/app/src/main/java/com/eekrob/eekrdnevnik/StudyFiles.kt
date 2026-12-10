@@ -140,6 +140,31 @@ object StudyFiles {
         val stream = context.contentResolver.openInputStream(uri) ?: error("Не удалось открыть документ")
         stream.use { save(context, owner, name, it) }
     }
+    suspend fun scannedPhoto(context: Context, owner: String, source: File): File = withContext(Dispatchers.IO) {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(source.path, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
+        val bitmap = android.graphics.BitmapFactory.decodeFile(source.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: error("Не удалось открыть снимок")
+        val pdf = File.createTempFile("scan-", ".pdf", context.cacheDir)
+        try {
+            val document = android.graphics.pdf.PdfDocument()
+            try {
+                val page = document.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, 1).create())
+                val scale = minOf(563f / bitmap.width, 810f / bitmap.height)
+                val w = bitmap.width * scale
+                val h = bitmap.height * scale
+                page.canvas.drawColor(android.graphics.Color.WHITE)
+                page.canvas.drawBitmap(bitmap, null, android.graphics.RectF((595 - w) / 2, (842 - h) / 2, (595 + w) / 2, (842 + h) / 2), null)
+                document.finishPage(page)
+                pdf.outputStream().use { document.writeTo(it) }
+            } finally { document.close() }
+            pdf.inputStream().use { save(context, owner, "Конспект-${UUID.randomUUID().toString().take(8)}.pdf", it, pdf.length()) }
+        } finally { bitmap.recycle(); pdf.delete() }
+    }
+
     fun open(context: Context, file: File, share: Boolean = false): Boolean = runCatching {
         val uri = FileProvider.getUriForFile(context, context.packageName + ".export", file)
         val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
@@ -307,6 +332,21 @@ class StudyDownloads(private val context: Context) {
     var importing by remember { mutableStateOf(false) }
     val completed = transfers.filter { it.owner == owner && it.state is StudyDownloads.Status.Saved }
     LaunchedEffect(owner, completed) { files = withContext(Dispatchers.IO) { StudyFiles.list(context, owner) } }
+    var captureName by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf<String?>(null) }
+    val capture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val name = captureName
+        captureName = null
+        if (name != null) scope.launch {
+            val file = context.cacheDir.resolve("schedule").resolve(name)
+            importing = true
+            try {
+                if (success) StudyFiles.scannedPhoto(context, owner, file)
+                message = ""
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { message = "Не удалось сохранить снимок в PDF" }
+            finally { file.delete(); importing = false; files = StudyFiles.list(context, owner) }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) scope.launch {
             importing = true
@@ -322,6 +362,15 @@ class StudyDownloads(private val context: Context) {
         LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 EekrField(query, { query = it }, "Поиск по названию")
+                EekrButton("Снять конспект в PDF", enabled = !importing && captureName == null) {
+                    val folder = context.cacheDir.resolve("schedule").apply { mkdirs() }
+                    val file = folder.resolve("scan-${UUID.randomUUID()}.jpg")
+                    runCatching {
+                        file.createNewFile()
+                        captureName = file.name
+                        capture.launch(FileProvider.getUriForFile(context, context.packageName + ".export", file))
+                    }.onFailure { file.delete(); captureName = null; message = "Камера недоступна" }
+                }
                 EekrButton("Добавить файл", enabled = !importing) { picker.launch(arrayOf("*/*")) }
                 if (importing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (message.isNotBlank()) Caption(message, Eekr.current.error)

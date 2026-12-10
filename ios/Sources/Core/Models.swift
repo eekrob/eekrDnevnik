@@ -198,6 +198,11 @@ struct Preferences: Codable, Sendable {
     var showFinalInCarousel: Bool?
     var showGradeWeight: Bool?
     var showGradeDate: Bool?
+    var offlineWeeks: Int?
+    var dailySummary: Bool?
+    var weeklySummary: Bool?
+    var summaryHour: Int?
+    var homeworkLead: Int?
     var clock: StudyClock { StudyClock(zone: TimeZone(identifier: zone) ?? .current) }
 }
 

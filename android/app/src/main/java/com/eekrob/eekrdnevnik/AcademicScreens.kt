@@ -37,7 +37,7 @@ fun GradeCarousel(state: AppState) {
     var selected by remember { mutableStateOf<Grade?>(null) }
     var journal by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
-    EekrCard {
+    EekrCard(glass = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Успеваемость", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = { journal = true }) { Text("Все оценки") }
@@ -175,6 +175,10 @@ fun SyncSettings(state: AppState, change: ((Preferences) -> Preferences) -> Unit
         Text("Синхронизация", style = MaterialTheme.typography.titleMedium)
         EekrMenu(SyncMode.entries.firstOrNull { it.key == state.prefs.syncMode }?.label ?: SyncMode.AUTOMATIC.label,
             SyncMode.entries, SyncMode::label) { mode -> change { it.copy(syncMode = mode.key) } }
+        EekrMenu("Офлайн · ${state.prefs.offlineWeeks} недель", (1..5).toList(), Int::toString) { count -> change { it.copy(offlineWeeks = count) } }
+        EekrButton("Предзагрузить учебные данные", enabled = !state.busy && state.account != null) {
+            scope.launch { context.dnevnik.refresh(force = true, horizon = state.prefs.offlineWeeks - 1) }
+        }
         Caption("Фоновое обновление не гарантировано системой. Новые события обнаруживаются при синхронизации.")
         SyncSection.entries.forEach { section ->
             val info = state.data.section(section)
@@ -230,6 +234,10 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
         }
         prefs.quietStart?.let { start -> EekrMenu("С %02d:00".format(start), (0..23).toList(), { "%02d:00".format(it) }) { hour -> change { it.copy(quietStart = hour) } } }
         prefs.quietEnd?.let { end -> EekrMenu("До %02d:00".format(end), (0..23).toList(), { "%02d:00".format(it) }) { hour -> change { it.copy(quietEnd = hour) } } }
+        EekrToggle("Ежедневная сводка", prefs.dailySummary) { v -> change { it.copy(dailySummary = v) } }
+        EekrToggle("Еженедельная сводка (воскресенье)", prefs.weeklySummary) { v -> change { it.copy(weeklySummary = v) } }
+        EekrMenu("Время сводки · %02d:00".format(prefs.summaryHour), (0..23).toList(), { "%02d:00".format(it) }) { h -> change { it.copy(summaryHour = h) } }
+        EekrMenu("Задания · за ${prefs.homeworkLead} мин до конца дня", listOf(15,30,60,180,1440), { "$it мин" }) { lead -> change { it.copy(homeworkLead = lead) } }
         EekrToggle("Объединять новые оценки", prefs.groupGradeNotifications) { v -> change { it.copy(groupGradeNotifications = v) } }
         EventCategory.entries.forEach { category ->
             EekrToggle("Уведомлять · ${category.label}", category in prefs.enabledEvents) { enabled ->
@@ -238,6 +246,12 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
         }
         EekrToggle("Скрывать детали уведомлений", prefs.hideEventDetails) { value -> change { it.copy(hideEventDetails = value) } }
         EekrButton("Тестовое уведомление", action = test)
+        val context = LocalContext.current
+        Caption(if (Notifications.canPost(context) && androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) "Уведомления разрешены" else "Нет разрешения уведомлений")
+        EekrButton("Системные настройки уведомлений") {
+            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+        }
     }
 }
 

@@ -173,7 +173,8 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         let clock = self.clock
         let today = clock.day(Date())
         let first = clock.monday(date ?? today)
-        let dates = (0...min(4, max(0, horizon))).map { clock.shift(first, $0 * 7) }.filter {
+        let weeksAhead = date == nil ? max(horizon, (prefs.offlineWeeks ?? 2) - 1) : horizon
+        let dates = (0...min(4, max(0, weeksAhead))).map { clock.shift(first, $0 * 7) }.filter {
             (section == nil || section == .schedule || section == .bells) && (force || now - (data.weeks[$0]?.fetched ?? 0) > (syncMode == .economy ? 3_600_000 : 600_000))
         }
         let fetchGrades = date == nil && (section == nil || section == .grades) && (force || data.section(.grades).due(now, interval))
@@ -509,7 +510,18 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
     }
 
     func exportDiagnostics() -> String {
-        (try? JSONEncoder().encode(diagnostics)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let sync = SyncSection.allCases.map { section -> [String: Any] in
+            let info = data.section(section)
+            return ["section": section.rawValue, "status": info.status ?? -1, "attempted": info.attempted, "succeeded": info.succeeded]
+        }
+        let report: [String: Any] = [
+            "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0",
+            "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+            "os": ProcessInfo.processInfo.operatingSystemVersionString, "authorized": account != nil,
+            "cacheBytes": cacheSize, "sync": sync,
+            "api": diagnostics.map { ["operation": $0.method, "status": $0.status, "durationMs": $0.durationMs] }
+        ]
+        return (try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 }
 

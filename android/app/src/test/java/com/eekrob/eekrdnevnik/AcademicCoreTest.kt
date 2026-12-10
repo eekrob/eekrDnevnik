@@ -53,4 +53,14 @@ class AcademicCoreTest {
         assertEquals(at("2026-09-08T07:00"), NotificationEngine.quietEnd(at("2026-09-07T23:45"), zone, 22, 7))
         assertNull(NotificationEngine.quietEnd(at("2026-09-08T12:00"), zone, 22, 7))
     }
+    @Test fun portableEncryptedBackup() {
+        val fixture = javaClass.getResource("/study-backup.json")!!.readText()
+        val password = "fixture-demo-passphrase"
+        val opened = StudyBackup.open(fixture, password)
+        assertEquals("Тестовый конспект", opened.notes["fixture-id"])
+        val restored = opened.merge(Snapshot())
+        val roundtrip = StudyBackup.open(StudyBackup.seal(PortableStudy(restored), password), password)
+        assertEquals(opened.notes, roundtrip.notes)
+        assertTrue(runCatching { StudyBackup.open(fixture, "incorrect-demo-password") }.isFailure)
+    }
 }

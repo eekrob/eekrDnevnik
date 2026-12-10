@@ -206,13 +206,15 @@ object Notifications {
             enqueue(lesson.id, lesson.endAt(zone)?.minusSeconds(lead), "end")
         }
         if (EventCategory.HOMEWORK in state.prefs.enabledEvents) state.data.tasks.filter { it.id !in state.data.done }.forEach { task ->
-            val deadline = runCatching { LocalDate.parse(task.date).atTime(18, 0).atZone(zone).toInstant() }.getOrNull()
+            val deadline = runCatching { LocalDate.parse(task.date).atTime(23, 59).atZone(zone).toInstant().minusSeconds(state.prefs.homeworkLead.coerceIn(1, 1440) * 60L) }.getOrNull()
             enqueue(task.id, deadline, "homework")
         }
         state.data.study.reminders.forEach { reminder ->
             enqueue(reminder.id, reminder.deadline?.let(Instant::ofEpochMilli), "personal")
         }
         enqueue("timer", state.data.study.timerEnd?.let(Instant::ofEpochMilli), "timer")
+        if (state.prefs.dailySummary) enqueue("daily", nextSummary(now, zone, state.prefs.summaryHour, false), "summary")
+        if (state.prefs.weeklySummary) enqueue("weekly", nextSummary(now, zone, state.prefs.summaryHour, true), "summary")
     }
 
     fun schedulePeriodic(context: Context, state: AppState) {
@@ -260,9 +262,15 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
         val silent = state.prefs.quiet || NotificationEngine.quietEnd(Instant.now(), state.zoneId(), state.prefs.quietStart, state.prefs.quietEnd) != null
         val id = inputData.getString("id")
         val kind = inputData.getString("kind")
-        if (kind == "homework") {
+        if (kind == "summary") {
+            val weekly = id == "weekly"
+            if (!(if (weekly) state.prefs.weeklySummary else state.prefs.dailySummary)) return Result.success()
+            val period = if (weekly) 604_800_000L else 86_400_000L
+            val count = state.data.events.count { !it.read && !it.archived && it.detected >= at - period }
+            if (count > 0) Notifications.notice(applicationContext, "summary-$id".hashCode(), if (weekly) "Недельная сводка" else "Учебная сводка", "Непрочитанных событий: $count", "events", silent)
+        } else if (kind == "homework") {
             state.data.tasks.firstOrNull { it.id == id && it.id !in state.data.done }?.let {
-                Notifications.notice(applicationContext, "due-$id".hashCode(), "Срок задания", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.subject, "homework", silent)
+                Notifications.notice(applicationContext, "due-$id".hashCode(), "Напоминание о задании", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.subject, "homework", silent)
             }
         } else if (kind == "personal") {
             state.data.study.reminders.firstOrNull { it.id == id && it.deadline == at }?.let {

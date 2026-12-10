@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
+import com.kyant.backdrop.backdrops.rememberCanvasBackdrop
 
 private fun color(value: String) = Color(android.graphics.Color.parseColor("#$value"))
 data class EekrPalette(val background: Color, val surface: Color, val raised: Color, val border: Color,
@@ -87,7 +88,12 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
         onSurface = p.text, onBackground = p.text, onPrimary = if (p.accent.luminance() > .179f) Color.Black else Color.White, error = p.error, outline = p.border,
         secondaryContainer = p.raised, onSecondaryContainer = p.accent, surfaceContainer = p.surface,
         surfaceContainerHigh = p.raised, onSurfaceVariant = p.muted, outlineVariant = p.border, inverseSurface = p.text, inverseOnSurface = p.background)
-    CompositionLocalProvider(Eekr provides p, EekrBrand provides brand, EekrMono provides mono) {
+    val level = currentGlassLevel(prefs)
+    val background = rememberCanvasBackdrop {
+        drawRect(Brush.linearGradient(listOf(p.background, p.raised, p.background)))
+    }
+    CompositionLocalProvider(Eekr provides p, EekrBrand provides brand, EekrMono provides mono,
+        LocalGlassLevel provides level, LocalGlassPrefs provides prefs, LocalGlassBackdrop provides background) {
         MaterialTheme(colorScheme = scheme, typography = typography, content = content)
     }
 }
@@ -95,19 +101,24 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 @Composable fun EekrCard(modifier: Modifier = Modifier, glass: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val p = Eekr.current
     val shape = RoundedCornerShape(p.radius.dp)
-    Surface(modifier = modifier.fillMaxWidth(), color = Color.Transparent, shape = shape, border = BorderStroke(1.dp, p.border)) {
-        Column(Modifier.background(if (glass) Brush.linearGradient(listOf(p.raised.copy(alpha = p.alpha), p.surface.copy(alpha = p.alpha)))
-            else Brush.linearGradient(listOf(p.surface.copy(alpha = p.alpha), p.surface.copy(alpha = p.alpha))))
+    val actualGlass = glass && LocalGlassPrefs.current.glassCards && LocalGlassLevel.current in listOf(GlassLevel.BLUR, GlassLevel.REFRACTION)
+    val effect = glassSurface(shape, actualGlass)
+    Surface(modifier = modifier.fillMaxWidth().then(effect), color = Color.Transparent, shape = shape, border = BorderStroke(1.dp, p.border)) {
+        Column((if (actualGlass) Modifier else Modifier.background(if (glass) Brush.linearGradient(listOf(p.raised.copy(alpha = p.alpha), p.surface.copy(alpha = p.alpha)))
+            else Brush.linearGradient(listOf(p.surface.copy(alpha = p.alpha), p.surface.copy(alpha = p.alpha)))))
             .padding(p.spacing.dp + 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
 
 @Composable fun EekrButton(label: String, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, action: () -> Unit) {
     val p = Eekr.current
-    Button(onClick = action, modifier = modifier.defaultMinSize(minHeight = 44.dp), enabled = enabled,
-        shape = RoundedCornerShape((p.control + 6).dp), border = if (primary) null else BorderStroke(1.dp, p.border), colors = ButtonDefaults.buttonColors(
-            containerColor = if (primary) p.accent else p.raised,
-            contentColor = if (primary) MaterialTheme.colorScheme.onPrimary else p.text
+    val shape = RoundedCornerShape((p.control + 6).dp)
+    val actualGlass = enabled && primary && LocalGlassPrefs.current.glassButtons && LocalGlassLevel.current in listOf(GlassLevel.BLUR, GlassLevel.REFRACTION)
+    val effect = glassSurface(shape, actualGlass)
+    Button(onClick = action, modifier = modifier.defaultMinSize(minHeight = 44.dp).then(effect), enabled = enabled,
+        shape = shape, border = if (primary) null else BorderStroke(1.dp, p.border), colors = ButtonDefaults.buttonColors(
+            containerColor = if (actualGlass) Color.Transparent else if (primary) p.accent else p.raised,
+            contentColor = if (actualGlass) p.text else if (primary) MaterialTheme.colorScheme.onPrimary else p.text
         )) { Text(label) }
 }
 

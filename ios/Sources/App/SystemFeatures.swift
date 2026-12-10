@@ -100,13 +100,21 @@ import UserNotifications
             }
         }
         for task in snapshot.tasks where enabled.contains(.homework) && !snapshot.done.contains(task.id) {
-            if let deadline = clock.at(task.date, "18:00") { events.append(("homework-\(task.id)", "Срок задания", deadline, task.subject)) }
+            if let deadline = clock.at(task.date, "23:59") {
+                events.append(("homework-\(task.id)", "Напоминание о задании", deadline.addingTimeInterval(-Double(max(1,min(1440,prefs.homeworkLead ?? 60)) * 60)), task.subject))
+            }
         }
         if let study = snapshot.study {
             for reminder in study.reminders {
                 if let at = reminder.deadline { events.append(("personal-\(reminder.id)", "Учебное напоминание", at, reminder.title)) }
             }
             if let end = study.timerEnd { events.append(("timer", "Таймер задания", end, "Время вышло")) }
+        }
+        for weekly in [false, true] where (weekly ? prefs.weeklySummary == true : prefs.dailySummary == true) {
+            if let at = nextSummary(now: now, clock: clock, hour: prefs.summaryHour ?? 18, weekly: weekly) {
+                let count = (snapshot.events ?? []).filter { !$0.read && !$0.archived && $0.detected >= epochMs(now) - (weekly ? 604_800_000 : 86_400_000) }.count
+                if count > 0 { events.append((weekly ? "summary-week" : "summary-day", weekly ? "Недельная сводка" : "Учебная сводка", at, "Непрочитанных событий: \(count)")) }
+            }
         }
         for event in events.filter({ $0.2 > now }).sorted(by: { $0.2 < $1.2 }).prefix(40) {
             guard current == revision else { return }

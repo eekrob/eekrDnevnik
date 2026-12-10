@@ -188,6 +188,7 @@ struct SettingsScreen: View {
     @State private var diagnostics = false
     @State private var order = false
     @State private var importing = false
+    @State private var vault = false
     @State private var settingsInput = ""
     @State private var showSiriTip = true
     @State private var updates = false
@@ -224,6 +225,7 @@ struct SettingsScreen: View {
                 }.navigationTitle("Импорт").toolbar { Button("Закрыть") { importing = false } }
             }
         }
+        .sheet(isPresented: $vault) { VaultScreen(store: store) }
         .sheet(isPresented: $updates) { ReleaseScreen() }
         .sheet(isPresented: $whatsNew) { WhatsNewScreen() }
     }
@@ -357,6 +359,7 @@ struct SettingsScreen: View {
                 }
                 ShareLink(item: store.exportDiagnostics()) { Label("Экспорт отчёта", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle())
             }
+            Button("eekr Vault · Резервная копия") { vault = true }.buttonStyle(EekrButtonStyle())
             ShareLink(item: store.exportSettings()) { Label("Экспорт настроек", systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle())
             Button { importing = true } label: { Label("Импорт настроек", systemImage: "square.and.arrow.down") }.buttonStyle(EekrButtonStyle())
             Button("Что нового") { whatsNew = true }.buttonStyle(EekrButtonStyle())

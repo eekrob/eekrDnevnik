@@ -57,4 +57,16 @@ final class AcademicCoreTests: XCTestCase {
         XCTAssertEqual(NotificationEngine.quietEnd(now: now, clock: clock, start: 22, end: 7), clock.at("2026-09-08", "07:00"))
         XCTAssertNil(NotificationEngine.quietEnd(now: try XCTUnwrap(clock.at("2026-09-08", "12:00")), clock: clock, start: 22, end: 7))
     }
+    func testPortableEncryptedBackup() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = try Data(contentsOf: root.appendingPathComponent("shared/fixtures/study-backup.json"))
+        let password = "fixture-demo-passphrase"
+        let opened = try StudyBackup.open(fixture, password: password)
+        XCTAssertEqual(opened.notes["fixture-id"], "Тестовый конспект")
+        var snapshot = Snapshot()
+        opened.merge(into: &snapshot)
+        let roundtrip = try StudyBackup.open(StudyBackup.seal(PortableStudy(snapshot), password: password), password: password)
+        XCTAssertEqual(roundtrip.notes, opened.notes)
+        XCTAssertThrowsError(try StudyBackup.open(fixture, password: "incorrect-demo-password"))
+    }
 }

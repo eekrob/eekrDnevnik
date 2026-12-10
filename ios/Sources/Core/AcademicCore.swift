@@ -231,3 +231,13 @@ extension PeriodAnalytics {
                         final: incoming.final.map { mergeGrades(final ?? [], $0) } ?? final, attendance: incoming.attendance ?? attendance, ranks: incoming.ranks ?? ranks)
     }
 }
+
+func nextSummary(now: Date, clock: StudyClock, hour: Int, weekly: Bool) -> Date? {
+    let today = clock.day(now)
+    for offset in 0...7 {
+        let day = clock.shift(today, offset)
+        if weekly && clock.weekday(day) != 0 { continue }
+        if let date = clock.at(day, String(format: "%02d:00", min(23,max(0,hour)))), date > now { return date }
+    }
+    return nil
+}

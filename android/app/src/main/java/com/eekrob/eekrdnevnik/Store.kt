@@ -260,7 +260,8 @@ class DnevnikStore(private val context: Context) {
         val today = LocalDate.now(zone)
         val selectedDate = date ?: today
         val first = monday(selectedDate)
-        val requested = (0..horizon.coerceIn(0, 4)).map { first.plusWeeks(it.toLong()) }
+        val weeksAhead = if (date == null) maxOf(horizon, initial.prefs.offlineWeeks - 1) else horizon
+        val requested = (0..weeksAhead.coerceIn(0, 4)).map { first.plusWeeks(it.toLong()) }
         val now = System.currentTimeMillis()
         val weeks = requested.filter { (section == null || section == SyncSection.SCHEDULE || section == SyncSection.BELLS) && (force || now - (initial.data.weeks[it.toString()]?.fetched ?: 0) > (if (syncMode == "economy") 3_600_000L else 600_000L)) }
         val fetchGrades = date == null && (section == null || section == SyncSection.GRADES) && (force || initial.data.section(SyncSection.GRADES).due(now, interval))
@@ -416,9 +417,13 @@ class DnevnikStore(private val context: Context) {
         mutable.value = newState
         if (next.biometric) Notifications.stopLive(context)
         else if (current.zoneId() != newState.zoneId()) Notifications.updateLive(context, newState)
-        Notifications.plan(context, newState)
-        Notifications.schedulePeriodic(context, newState)
-        DnevnikWidget().updateAllSafely(context)
+        fun notificationKey(value: Preferences) = listOf(value.notifications, value.quiet, value.biometric, value.zone, value.leadMinutes,
+            value.enabledEvents, value.hideEventDetails, value.quietStart, value.quietEnd, value.groupGradeNotifications,
+            value.dailySummary, value.weeklySummary, value.summaryHour, value.homeworkLead)
+        if (notificationKey(current.prefs) != notificationKey(next)) Notifications.plan(context, newState)
+        if (current.prefs.syncMode != next.syncMode) Notifications.schedulePeriodic(context, newState)
+        fun widgetKey(value: Preferences) = listOf(value.theme, value.accent, value.opacity, value.compact, value.biometric, value.zone)
+        if (widgetKey(current.prefs) != widgetKey(next)) DnevnikWidget().updateAllSafely(context)
     }
 
     suspend fun refreshSection(section: SyncSection) {
@@ -521,7 +526,22 @@ class DnevnikStore(private val context: Context) {
     }
 
     fun preferencesJson() = json.encodeToString(state.value.prefs.copy(biometric = false))
-    fun diagnosticsJson() = json.encodeToString(state.value.diagnostic)
+    fun diagnosticsJson(): String {
+        val state = state.value
+        val sync = JSONArray()
+        SyncSection.entries.forEach { section ->
+            val info = state.data.section(section)
+            sync.put(org.json.JSONObject().put("section", section.key).put("status", info.status ?: -1)
+                .put("attempted", info.attempted).put("succeeded", info.succeeded))
+        }
+        return org.json.JSONObject().put("version", BuildConfig.VERSION_NAME).put("build", BuildConfig.VERSION_CODE)
+            .put("os", android.os.Build.VERSION.SDK_INT).put("authorized", state.account != null)
+            .put("notificationsAllowed", androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled())
+            .put("glass", glassLevel(android.os.Build.VERSION.SDK_INT, state.prefs.glassEnabled, state.prefs.glassQuality,
+                state.prefs.glassProfile, context.getSystemService(android.os.PowerManager::class.java).isPowerSaveMode).name)
+            .put("cacheBytes", context.getDatabasePath("eekrdnevnik.db").length())
+            .put("sync", sync).put("api", JSONArray(json.encodeToString(state.diagnostic))).toString(2)
+    }
 
     suspend fun importPreferences(text: String): Boolean {
         val value = decode<Preferences>(text) ?: return false

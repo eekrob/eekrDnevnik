@@ -216,11 +216,13 @@ class MainActivity : FragmentActivity() {
     @Composable private fun Shell(state: AppState, page: String) {
         val p = Eekr.current
         val backdrop = rememberLayerBackdrop()
-        val level = currentGlassLevel(state.prefs)
+        val level = LocalGlassLevel.current
         val holder = rememberSaveableStateHolder()
+        val denseNav = LocalConfiguration.current.screenHeightDp < 400
         var searching by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = p.inset.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            val headerEffect = glassSurface(androidx.compose.foundation.shape.RoundedCornerShape(20.dp), state.prefs.glassHeader)
+            Row(Modifier.fillMaxWidth().then(headerEffect).padding(horizontal = p.inset.dp, vertical = if (denseNav) 2.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("eekrDnevnik", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "Поиск", tint = p.accent) }
                 IconButton(onClick = { route.value = "events" }) {
@@ -239,7 +241,7 @@ class MainActivity : FragmentActivity() {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val captured = if (level == GlassLevel.REFRACTION || level == GlassLevel.BLUR) Modifier.layerBackdrop(backdrop) else Modifier
                 Box(Modifier.fillMaxSize().then(captured).background(p.background)) {
-                    CompositionLocalProvider(LocalNavSpace provides 84.dp) {
+                    CompositionLocalProvider(LocalNavSpace provides if (denseNav) 66.dp else 90.dp) {
                         holder.SaveableStateProvider(if (page.startsWith("events")) "events" else page) {
                             when (page) {
                                 "schedule" -> ScheduleScreen(state)
@@ -255,7 +257,7 @@ class MainActivity : FragmentActivity() {
                 GlassNavBar(state.prefs, page, backdrop, level, { id ->
                     if (state.prefs.haptics) window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                     route.value = id
-                }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 6.dp))
+                }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 6.dp), dense = denseNav)
             }
         }
 
@@ -539,6 +541,7 @@ class MainActivity : FragmentActivity() {
         var order by remember { mutableStateOf(false) }
         var signOut by remember { mutableStateOf(false) }
         var import by remember { mutableStateOf(false) }
+        var vault by remember { mutableStateOf(false) }
         var updates by remember { mutableStateOf(false) }
         var whatsNew by remember { mutableStateOf(false) }
         var widgetPreview by remember { mutableStateOf(false) }
@@ -654,6 +657,7 @@ class MainActivity : FragmentActivity() {
                         }
                         EekrButton("Экспорт отчёта") { shareText(this@MainActivity, "Диагностика", dnevnik.diagnosticsJson()) }
                     }
+                    EekrButton("eekr Vault · Резервная копия") { vault = true }
                     EekrButton("Экспорт настроек") { shareText(this@MainActivity, "Настройки", dnevnik.preferencesJson()) }
                     EekrButton("Импорт настроек") { import = true }
                     EekrButton("Что нового") { whatsNew = true }
@@ -662,6 +666,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+        if (vault) VaultDialog(state) { vault = false }
         if (updates) ReleaseDialog { updates = false }
         if (whatsNew) WhatsNewDialog { whatsNew = false }
         if (widgetPreview) WidgetPreviewDialog(state) { widgetPreview = false }
