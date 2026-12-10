@@ -183,4 +183,24 @@ class ApiCompatibilityTest {
         org.junit.Assert.assertTrue(calendar.contains("DTSTART:20261202T040000Z"))
         org.junit.Assert.assertTrue(calendar.contains("LOCATION:Кабинет\\, 21\\; второй этаж"))
     }
+    @Test fun officialIDListsAndMarkMetadata() = runBlocking {
+        val fixture = JSONObject(javaClass.getResource("/academic-api.json")!!.readText())
+        val api = DnevnikApi(Transport { path, _ ->
+            fixture.opt(path)?.let { ApiReply(200, it.toString()) } ?: ApiReply(404, "")
+        }, retryDelay = {})
+        val account = api.account("test")
+        assertEquals("76543210000000001", account.groupId)
+        assertEquals("76543210000000002", account.schoolId)
+        assertEquals(21600, account.schools.first().offsetSeconds)
+        val report = api.gradesSnapshot(account,"2026-09-01","2026-09-07",emptyList(),"test")
+        val grade = report.grades.single()
+        assertEquals(true,report.complete)
+        assertEquals("4+",grade.value)
+        assertEquals("2026-09-07T14:30:00",grade.date)
+        assertEquals("2026-09-05",grade.lessonDate)
+        assertEquals("Практическая работа",grade.workType)
+        assertEquals(2.0,grade.weight)
+        assertEquals(null,average(listOf(grade)))
+        assertEquals(gradeColorHex("4"),gradeColorHex("4+"))
+    }
 }

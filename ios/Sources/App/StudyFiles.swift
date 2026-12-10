@@ -136,6 +136,8 @@ enum StudyFileError: LocalizedError, Equatable {
 
     @Published private(set) var transfers = [Transfer]()
     private var jobs = [String: Task<Void, Never>]()
+    var eventScope: ((String) -> String?)?
+    var onResult: ((String?, String, Bool) -> Void)?
     private var loadedOwners = Set<String>()
     private struct TransferRecord: Codable {
         let id: String
@@ -189,6 +191,7 @@ enum StudyFileError: LocalizedError, Equatable {
             transfers.removeAll { $0.id == old.id }
         }
         let id = UUID().uuidString
+        let scope = eventScope?(owner)
         transfers.insert(Transfer(id: id, owner: owner, file: file), at: 0)
         persist(owner)
         jobs[id] = Task {
@@ -207,7 +210,9 @@ enum StudyFileError: LocalizedError, Equatable {
                     url = try await StudyFiles.download(fresh, owner: owner, progress: progress)
                 }
                 update(id, .saved(url))
+                onResult?(scope, file.name, true)
             } catch {
+                if !Task.isCancelled { onResult?(scope, file.name, false) }
                 update(id, Task.isCancelled ? .cancelled : .failed((error as? StudyFileError)?.localizedDescription ?? "Не удалось скачать файл"))
             }
         }

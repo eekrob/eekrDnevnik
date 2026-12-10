@@ -23,7 +23,7 @@ import kotlin.math.ceil
 @Serializable data class Lesson(
     val id: String, val date: String, val number: Int, val name: String, val start: String = "",
     val end: String = "", val room: String = "", val teacher: String = "", val cancelled: Boolean = false,
-    val teacherIds: String? = null, val topic: String? = null
+    val teacherIds: String? = null, val topic: String? = null, val subjectId: String? = null, val statusKnown: Boolean? = null
 ) {
     fun startAt(zone: ZoneId) = timeAt(start, zone)
     fun endAt(zone: ZoneId): Instant? {
@@ -40,7 +40,10 @@ import kotlin.math.ceil
 
 @Serializable data class Grade(
     val id: String, val subject: String, val value: String, val date: String,
-    val weight: Double? = null, val included: Boolean = true
+    val weight: Double? = null, val included: Boolean = true,
+    val lessonId: String? = null, val lessonDate: String? = null, val subjectId: String? = null,
+    val teacher: String? = null, val workType: String? = null, val gradingType: String? = null,
+    val localizedValue: String? = null, val number: Int? = null
 )
 @Serializable data class Attachment(
     val name: String, val url: String, val id: String? = null,
@@ -55,12 +58,16 @@ import kotlin.math.ceil
 @Serializable data class Change(val date: Long, val kinds: List<String>, val before: Lesson?, val after: Lesson?)
 @Serializable data class Week(val source: String, val rows: List<Lesson>, val fetched: Long)
 @Serializable data class Diagnostic(val method: String, val status: Int, val durationMs: Long)
-@Serializable data class ReportingPeriod(val id: String, val name: String, val start: String, val end: String)
+@Serializable data class ReportingPeriod(val id: String, val name: String, val start: String, val end: String, val number: Int? = null, val type: String? = null)
 @Serializable data class GroupRank(val id: String, val subject: String, val position: Int, val participants: Int)
 @Serializable data class PeriodAnalytics(
     val marks: List<Grade>? = null, val final: List<Grade>? = null,
-    val attendance: Map<String, Int>? = null, val ranks: List<GroupRank>? = null
+    val attendance: Map<String, Int>? = null, val ranks: List<GroupRank>? = null,
+    val officialAverages: Map<String, Double>? = null, val subjects: List<String>? = null,
+    val attendanceRecords: List<AttendanceRecord>? = null
 )
+@Serializable data class AttendanceRecord(val lessonId: String, val status: String, val date: String? = null,
+    val created: String? = null, val subject: String? = null, val comment: String? = null)
 @Serializable data class ScheduleAppearance(val anchor: String = "", val odd: Boolean = true, val colors: Map<String, String> = emptyMap()) {
     fun weekLabel(date: LocalDate): String? {
         val fixed = runCatching { LocalDate.parse(anchor) }.getOrNull() ?: return null
@@ -75,7 +82,8 @@ import kotlin.math.ceil
 @Serializable data class StudyWorkspace(
     val notebook: List<StudyEntryItem> = emptyList(), val checklists: Map<String, List<StudyEntryItem>> = emptyMap(),
     val reminders: List<StudyEntryItem> = emptyList(), val goals: List<StudyEntryItem> = emptyList(),
-    val flashcards: List<StudyEntryItem> = emptyList(), val timerEnd: Long? = null
+    val flashcards: List<StudyEntryItem> = emptyList(), val timerEnd: Long? = null,
+    val timerStarted: Long? = null, val timerIsBreak: Boolean = false, val completedStudySeconds: Long = 0
 )
 @Serializable data class Snapshot(
     val weeks: Map<String, Week> = emptyMap(), val grades: List<Grade> = emptyList(),
@@ -207,7 +215,7 @@ fun differences(before: List<Lesson>, after: List<Lesson>, at: Long): List<Chang
 }
 
 fun average(grades: List<Grade>): Double? {
-    val numeric = grades.filter(Grade::included).mapNotNull { grade ->
+    val numeric = grades.filter { it.included && (it.gradingType == null || it.gradingType.equals("mark5", true)) }.mapNotNull { grade ->
         grade.value.toIntOrNull()?.takeIf { it in 1..5 }?.let { it to (grade.weight?.takeIf { w -> w > 0 && w.isFinite() } ?: 1.0) }
     }
     val scale = numeric.maxOfOrNull { it.second } ?: return null

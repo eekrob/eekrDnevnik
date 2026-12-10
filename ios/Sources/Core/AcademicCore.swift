@@ -22,6 +22,7 @@ struct SectionSync: Codable, Sendable {
     var status: Int? = nil
     var from: String? = nil
     var to: String? = nil
+    var complete: Bool? = nil
     var available: Bool? { status.map { ![403, 404].contains($0) } }
     func due(_ now: Int64, _ interval: Int64 = 1_200_000) -> Bool {
         now - max(succeeded, attempted) >= interval
@@ -121,11 +122,11 @@ enum EventEngine {
 }
 extension Snapshot {
     func section(_ section: SyncSection) -> SectionSync { syncSections?[section.rawValue] ?? SectionSync() }
-    mutating func record(_ section: SyncSection, at now: Int64, status: Int, from: String? = nil, to: String? = nil) {
+    mutating func record(_ section: SyncSection, at now: Int64, status: Int, from: String? = nil, to: String? = nil, complete: Bool? = nil) {
         var info = self.section(section)
         info.attempted = now
         info.status = status
-        if status == 200 { info.succeeded = now; info.from = from; info.to = to }
+        if status == 200 { info.succeeded = now; info.from = from; info.to = to; info.complete = complete }
         var sections = syncSections ?? [:]
         sections[section.rawValue] = info
         syncSections = sections
@@ -143,20 +144,21 @@ func mergeGrades(_ previous: [Grade], _ incoming: [Grade]) -> [Grade] {
 }
 let defaultGradeColors = ["5":"4CAF70", "4":"9ACC78", "3":"F6AE52", "2":"F06464", "1":"B55375", "other":"8197AC"]
 func gradeColorHex(_ value: String, custom: [String:String] = [:]) -> String {
-    let key = defaultGradeColors[value] == nil ? "other" : value
+    let base = value.count == 2 && (value.hasSuffix("+") || value.hasSuffix("-")) ? String(value.prefix(1)) : value
+    let key = defaultGradeColors[base] == nil ? "other" : base
     return custom[key].flatMap { $0.count == 6 && UInt32($0, radix: 16) != nil ? $0 : nil } ?? defaultGradeColors[key]!
 }
 
-func journalCSV(_ rows: [JournalRow]) -> String {
+func journalCSV(_ rows: [JournalRow], official: [String: Double] = [:]) -> String {
     func quote(_ text: String) -> String {
         let dangerous = text.first.map { "=+-@\t\r".contains($0) } ?? false
         let cleaned = dangerous ? "'" + text : text
         return "\"" + cleaned.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
     let table = rows.map { [$0.subject, $0.marks.map(\.value).joined(separator: " "),
-                            average($0.marks).map { String(format: "%.2f", $0) } ?? "",
+                            (official[$0.subject] ?? average($0.marks)).map { String(format: "%.2f", $0) } ?? "",
                             $0.finalMarks.map(\.value).joined(separator: " ")] }
-    return "\u{FEFF}" + ([["Предмет", "Оценки", "Средний (расчётный)", "Итог"]] + table)
+    return "\u{FEFF}" + ([["Предмет", "Оценки", "Средний (официальный при наличии)", "Итог"]] + table)
         .map { $0.map(quote).joined(separator: ";") }.joined(separator: "\r\n") + "\r\n"
 }
 
@@ -216,11 +218,20 @@ extension EventEngine {
                                             detected: at, before: "\(past.position) из \(past.participants)", after: "\(rank.position) из \(rank.participants)"))
             }
         }
-        if let old = previous.attendance, let next = incoming.attendance, old != next, old.values.reduce(0,+) <= next.values.reduce(0,+) {
-            events.append(AcademicEvent(id: "attendance-\(period.id)-\(at)", category: .attendance, objectId: period.id,
-                                        title: "Изменилась статистика посещаемости", detail: period.name, detected: at,
-                                        before: old.keys.sorted().map { "\($0): \(old[$0] ?? 0)" }.joined(separator: ", "),
-                                        after: next.keys.sorted().map { "\($0): \(next[$0] ?? 0)" }.joined(separator: ", ")))
+        if let oldRecords = previous.attendanceRecords, let next = incoming.attendanceRecords {
+            let old = Dictionary(oldRecords.map { ($0.lessonId,$0) }, uniquingKeysWith: { a,_ in a })
+            for record in next {
+                let prior = old[record.lessonId]
+                guard prior?.status != record.status else { continue }
+                let title: String
+                if prior != nil { title = "Изменена отметка посещаемости" }
+                else if record.status.lowercased() == "absent" { title = "Зафиксирован пропуск" }
+                else if record.status.lowercased() == "late" { title = "Зафиксировано опоздание" }
+                else { title = "Новая отметка посещаемости" }
+                events.append(AcademicEvent(id: "attendance-\(period.id)-\(at)-\(record.lessonId)", category: .attendance,
+                                            objectId: record.lessonId, title: title, detail: (record.subject ?? "Занятие") + " · " + record.status,
+                                            detected: at, date: record.created ?? record.date, before: prior?.status, after: record.status))
+            }
         }
         return events
     }
@@ -228,7 +239,12 @@ extension EventEngine {
 extension PeriodAnalytics {
     func merging(_ incoming: PeriodAnalytics) -> PeriodAnalytics {
         PeriodAnalytics(marks: incoming.marks.map { mergeGrades(marks ?? [], $0) } ?? marks,
-                        final: incoming.final.map { mergeGrades(final ?? [], $0) } ?? final, attendance: incoming.attendance ?? attendance, ranks: incoming.ranks ?? ranks)
+                        final: incoming.final.map { mergeGrades(final ?? [], $0) } ?? final, attendance: incoming.attendance ?? attendance, ranks: incoming.ranks ?? ranks,
+                        officialAverages: incoming.officialAverages ?? officialAverages, subjects: incoming.subjects ?? subjects,
+                        attendanceRecords: incoming.attendanceRecords.map { incoming in
+                            var keys = Set<String>()
+                            return (incoming + (attendanceRecords ?? [])).filter { keys.insert($0.lessonId).inserted }
+                        } ?? attendanceRecords)
     }
 }
 
@@ -240,4 +256,53 @@ func nextSummary(now: Date, clock: StudyClock, hour: Int, weekly: Bool) -> Date?
         if let date = clock.at(day, String(format: "%02d:00", min(23,max(0,hour)))), date > now { return date }
     }
     return nil
+}
+
+extension EventEngine {
+    static func system(_ previous: Snapshot, _ incoming: Snapshot, at: Int64) -> [AcademicEvent] {
+        let old = SyncSection.allCases.map { previous.section($0) }
+        let updated = SyncSection.allCases.map { incoming.section($0) }
+        if !old.contains(where: { $0.status == 401 }), updated.contains(where: { $0.status == 401 }) {
+            return [AcademicEvent(id: "system-auth-\(at)", category: .system, objectId: "auth", title: "Необходим повторный вход",
+                                  detail: "API отклонил авторизацию", detected: at)]
+        }
+        func temporary(_ state: SectionSync) -> Bool { state.status.map { $0 == 0 || $0 == 429 || $0 >= 500 } ?? false }
+        if !old.contains(where: temporary) && updated.contains(where: { temporary($0) && $0.succeeded > 0 }) {
+            return [AcademicEvent(id: "system-sync-\(at)", category: .system, objectId: "sync", title: "Ошибка синхронизации",
+                                  detail: "Сохранённые данные остаются доступны", detected: at)]
+        }
+        if old.contains(where: temporary) && !updated.contains(where: temporary) {
+            return [AcademicEvent(id: "system-resumed-\(at)", category: .system, objectId: "sync", title: "Синхронизация восстановлена",
+                                  detail: "Учебные данные обновлены", detected: at)]
+        }
+        return []
+    }
+    static func goals(_ before: Snapshot, _ after: Snapshot, at: Int64) -> [AcademicEvent] {
+        let old = Dictionary((before.study?.goals ?? []).map { ($0.id,$0) },uniquingKeysWith: { a,_ in a })
+        return (after.study?.goals ?? []).compactMap { goal in
+            guard goal.target > 0, goal.count >= goal.target, let prior = old[goal.id], prior.count < goal.target else { return nil }
+            return AcademicEvent(id: "goal-\(at)-\(goal.id)", category: .grades, objectId: goal.id,
+                                 title: "Достигнута учебная цель", detail: goal.title, detected: at)
+        }
+    }
+}
+
+func retainLessonMetadata(_ previous: [Lesson], _ incoming: [Lesson]) -> [Lesson] {
+    let old = Dictionary(previous.map { ($0.id,$0) },uniquingKeysWith: { first,_ in first })
+    return incoming.map { row in
+        guard let prior = old[row.id] else { return row }
+        var lesson = row
+        if row.date == prior.date && row.number == prior.number {
+            if lesson.start.isEmpty { lesson.start = prior.start }
+            if lesson.end.isEmpty { lesson.end = prior.end }
+        }
+        if row.statusKnown == false { lesson.cancelled = prior.cancelled }
+        if lesson.name == "Предмет не указан" { lesson.name = prior.name }
+        if lesson.room.isEmpty { lesson.room = prior.room }
+        if lesson.teacher.isEmpty && (lesson.teacherIds == nil || lesson.teacherIds == prior.teacherIds) { lesson.teacher = prior.teacher }
+        lesson.subjectId = lesson.subjectId ?? prior.subjectId
+        lesson.teacherIds = lesson.teacherIds ?? prior.teacherIds
+        lesson.topic = lesson.topic ?? prior.topic
+        return lesson
+    }
 }

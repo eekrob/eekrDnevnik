@@ -24,7 +24,7 @@ fun VaultDialog(state: AppState, close: () -> Unit) {
     var encoded by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
-    val owner = state.account?.cacheKey
+    val owner = state.account?.cacheKey ?: if (state.manual) "manual" else null
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             busy = true
@@ -83,7 +83,7 @@ fun VaultDialog(state: AppState, close: () -> Unit) {
                     try {
                         val data = withContext(Dispatchers.Default) { StudyBackup.open(input, secret) }
                         val current = context.dnevnik.state.value
-                        if (current.account?.cacheKey != owner || current.manual != state.manual) { message = "Аккаунт изменился"; return@launch }
+                        if ((current.account?.cacheKey ?: if (current.manual) "manual" else null) != owner || current.manual != state.manual) { message = "Аккаунт изменился"; return@launch }
                         context.dnevnik.editData(owner) { data.merge(it) }
                         password = ""; encoded = ""; message = "Локальные данные объединены"
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }

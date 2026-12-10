@@ -46,6 +46,19 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             }
             #endif
         } catch { status = "Локальное хранилище недоступно" }
+        downloads.eventScope = { [weak self] owner in
+            guard let self else { return nil }
+            return self.account?.id == owner ? self.account?.cacheKey : self.manual && owner == "manual" ? "manual" : nil
+        }
+        downloads.onResult = { [weak self] scope, name, succeeded in
+            guard let self, let scope, scope == (self.account?.cacheKey ?? self.mode), !self.demo else { return }
+            let now = epochMs()
+            let id = self.generation
+            let event = AcademicEvent(id: "file-" + UUID().uuidString, category: .system, objectId: "files",
+                title: succeeded ? "Файл загружен" : "Ошибка загрузки файла", detail: name, detected: now)
+            self.edit { $0.appendEvents([event], at: now, retention: self.prefs.historyDays ?? 90) }
+            Task { if self.generation == id { await StudyNotifications.events([event], self.prefs, clock: self.clock) } }
+        }
     }
 
     func choose(_ id: String) {
@@ -217,10 +230,12 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                         try database.put(BellCache(fetched: now, data: lookup), key: "bells-" + selected.cacheKey, owner: selected.id)
                     }
                     if week == clock.monday(today) { foundHomework = incoming.homework }
-                    if let previous = updated.weeks[week], incoming.week.source == previous.source {
-                        changes += differences(previous.rows, incoming.week.rows, now).filter { $0.after != nil }
+                    var nextWeek = incoming.week
+                    if let previous = updated.weeks[week], nextWeek.source == previous.source {
+                        nextWeek.rows = retainLessonMetadata(previous.rows, nextWeek.rows)
+                        changes += differences(previous.rows, nextWeek.rows, now).filter { $0.after != nil }
                     }
-                    updated.weeks[week] = incoming.week
+                    updated.weeks[week] = nextWeek
                     observed = true
                 } catch let failure as ApiFailure {
                     updated.record(.schedule, at: now, status: failure.status)
@@ -232,10 +247,13 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 if fetchGrades {
                     attempted = true
                     do {
-                        foundGrades = try await api.grades(selected, today, clock, updated.lessons, token)
                         let from = clock.shift(today, -29)
-                        events += EventEngine.grades(data.grades, foundGrades ?? [], baseline: data.section(.grades), at: now, from: from, to: today)
-                        updated.record(.grades, at: now, status: 200, from: from, to: today)
+                        let reply = try await api.gradesSnapshot(selected, from, today, updated.lessons, token)
+                        foundGrades = reply.grades
+                        let baseline = data.section(.grades)
+                        events += EventEngine.grades(data.grades, reply.grades, baseline: baseline, at: now, from: from, to: today,
+                                                    complete: reply.complete && baseline.complete == true)
+                        updated.record(.grades, at: now, status: 200, from: from, to: today, complete: reply.complete)
                         observed = true
                     } catch let failure as ApiFailure {
                         updated.record(.grades, at: now, status: failure.status)
@@ -298,11 +316,15 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             try Task.checkCancellation()
             guard generation == id else { return }
             if observed || attempted {
-                if let foundGrades { updated.grades = mergeGrades(data.grades, foundGrades) }
+                if let foundGrades {
+                    let removed = Set(events.filter { $0.category == .grades && $0.title == "Оценка удалена" }.map(\.objectId))
+                    updated.grades = mergeGrades(data.grades.filter { !removed.contains($0.id) }, foundGrades)
+                }
                 if let foundHomework, fetchHomework, updated.section(.homework).attempted == now && [200, 206].contains(updated.section(.homework).status ?? 0) {
                     updated.homework = mergeHomework(foundHomework, data.homework) ?? data.homework
                 }
                 events += EventEngine.schedule(changes)
+                events += EventEngine.system(data, updated, at: now)
                 updated.weeks = Dictionary(uniqueKeysWithValues: updated.weeks.sorted { $0.value.fetched > $1.value.fetched }
                     .prefix(45).map { ($0.key, $0.value) })
                 updated.events = data.events
@@ -420,10 +442,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         edit {
             $0.appendEvents(eventRows, at: epochMs(), retention: prefs.historyDays ?? 90)
             var cached = $0.analytics ?? [:]
-            var periodData = cached[period.id] ?? PeriodAnalytics()
-            periodData.marks = report.marks.map { mergeGrades(periodData.marks ?? [], $0) } ?? periodData.marks
-            periodData.final = report.final ?? periodData.final
-            cached[period.id] = periodData
+            cached[period.id] = (cached[period.id] ?? PeriodAnalytics()).merging(report)
             $0.analytics = cached
             $0.record(.final, at: epochMs(), status: report.final != nil ? 200 : 206)
         }
@@ -440,12 +459,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         edit {
             $0.appendEvents(eventRows, at: epochMs(), retention: prefs.historyDays ?? 90)
             var cached = $0.analytics ?? [:]
-            var merged = cached[period.id] ?? PeriodAnalytics()
-            merged.marks = result.marks.map { mergeGrades(merged.marks ?? [], $0) } ?? merged.marks
-            merged.final = result.final ?? merged.final
-            merged.attendance = result.attendance ?? merged.attendance
-            merged.ranks = result.ranks ?? merged.ranks
-            cached[period.id] = merged
+            cached[period.id] = (cached[period.id] ?? PeriodAnalytics()).merging(result)
             $0.record(.analytics, at: epochMs(), status: result.marks != nil && result.final != nil && result.attendance != nil && result.ranks != nil ? 200 : 206)
             $0.record(.final, at: epochMs(), status: result.final != nil ? 200 : 206)
             $0.record(.attendance, at: epochMs(), status: result.attendance != nil ? 200 : 206)
@@ -458,6 +472,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         guard linked else { return }
         var next = data
         change(&next)
+        let now = epochMs()
+        let newEvents = demo ? [] : EventEngine.goals(data, next, at: now)
+        if !newEvents.isEmpty { next.appendEvents(newEvents, at: now, retention: prefs.historyDays ?? 90) }
         do {
             if !demo {
                 let key = account?.cacheKey ?? "manual"
@@ -470,6 +487,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             Task {
                 guard generation == revision else { return }
                 await StudyNotifications.plan(next, settings, clock: clock)
+                if generation == revision { await StudyNotifications.events(newEvents, settings, clock: clock) }
             }
         } catch { status = "Не удалось сохранить изменение" }
     }

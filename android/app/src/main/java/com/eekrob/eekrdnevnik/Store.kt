@@ -132,6 +132,23 @@ class DnevnikStore(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     init {
+        downloads.eventScope = { owner ->
+            val current = state.value
+            if (current.account?.id == owner) current.account?.cacheKey else if (current.manual && owner == "manual") "manual" else null
+        }
+        downloads.onResult = { key, name, succeeded ->
+            scope.launch {
+                val current = state.value
+                val activeKey = current.account?.cacheKey ?: if (current.manual) "manual" else null
+                if (key == null || key != activeKey || current.demo) return@launch
+                val now = System.currentTimeMillis()
+                val event = AcademicEvent("file-" + UUID.randomUUID(), EventCategory.SYSTEM, "files",
+                    if (succeeded) "Файл загружен" else "Ошибка загрузки файла", name, now)
+                editData(key) { data -> data.appendEvents(listOf(event), now, current.prefs.historyDays) }
+                val active = state.value
+                if (key == (active.account?.cacheKey ?: if (active.manual) "manual" else null)) Notifications.events(context, listOf(event), active)
+            }
+        }
         scope.launch {
             lock.withLock { restoreLocked(prefsFile.getString("active", "none").orEmpty()) }
         }
@@ -313,8 +330,9 @@ class DnevnikStore(private val context: Context) {
                     }
                     if (week == monday(today)) home = reply.homework
                     val before = data.weeks[week.toString()]?.takeIf { it.source == reply.week.source }
-                    if (before != null) addedChanges += differences(before.rows, reply.week.rows, now).filter { it.after != null }
-                    val retained = (data.weeks + (week.toString() to reply.week)).entries
+                    val nextWeek = if (before == null) reply.week else reply.week.copy(rows = retainLessonMetadata(before.rows, reply.week.rows))
+                    if (before != null) addedChanges += differences(before.rows, nextWeek.rows, now).filter { it.after != null }
+                    val retained = (data.weeks + (week.toString() to nextWeek)).entries
                         .sortedByDescending { it.value.fetched }.take(45).associate { it.toPair() }
                     data = data.copy(weeks = retained)
                     observed = true
@@ -328,10 +346,14 @@ class DnevnikStore(private val context: Context) {
                 if (fetchGrades) {
                     attempted = true
                     try {
-                        val grades = api.grades(account, today, data.lessons, token)
                         val from = today.minusDays(29).toString()
-                        events += EventEngine.grades(data.grades, grades, data.section(SyncSection.GRADES), now, from, today.toString())
-                        data = data.copy(grades = mergeGrades(data.grades, grades)).record(SyncSection.GRADES, now, 200, from, today.toString())
+                        val reply = api.gradesSnapshot(account, from, today.toString(), data.lessons, token)
+                        val baseline = data.section(SyncSection.GRADES)
+                        val changes = EventEngine.grades(data.grades, reply.grades, baseline, now, from, today.toString(), reply.complete && baseline.complete == true)
+                        events += changes
+                        val removed = changes.filter { it.title == "Оценка удалена" }.map(AcademicEvent::objectId).toSet()
+                        data = data.copy(grades = mergeGrades(data.grades.filterNot { it.id in removed }, reply.grades))
+                            .record(SyncSection.GRADES, now, 200, from, today.toString(), reply.complete)
                         observed = true
                     } catch (e: ApiFailure) {
                         data = data.record(SyncSection.GRADES, now, e.status)
@@ -385,6 +407,7 @@ class DnevnikStore(private val context: Context) {
             }
             if (observed || attempted) {
                 events += EventEngine.schedule(addedChanges)
+                events += systemEvents(initial.data, data, now)
                 data = data.copy(lastSync = if (observed) now else data.lastSync,
                     changes = (addedChanges.asReversed() + oldHistory).take(200)).appendEvents(events, now, initial.prefs.historyDays)
                 db.put(SnapshotRow(account.cacheKey, account.id, json.encodeToString(data)))
@@ -492,7 +515,7 @@ class DnevnikStore(private val context: Context) {
         val report = api.journal(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
         editData(account.cacheKey) {
             val previous = it.analytics[period.id] ?: PeriodAnalytics()
-            val next = it.copy(analytics = it.analytics + (period.id to previous.copy(marks = report.marks?.let { mergeGrades(previous.marks.orEmpty(), it) } ?: previous.marks, final = report.final ?: previous.final)))
+            val next = it.copy(analytics = it.analytics + (period.id to previous.merge(report)))
             if (report.final != null) next.record(SyncSection.FINAL, System.currentTimeMillis(), 200) else next
         }
     }
@@ -503,9 +526,7 @@ class DnevnikStore(private val context: Context) {
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
         val analytics = api.analytics(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
         editData(account.cacheKey) { val previous = it.analytics[period.id] ?: PeriodAnalytics()
-            var next = it.copy(analytics = it.analytics + (period.id to PeriodAnalytics(
-                analytics.marks?.let { mergeGrades(previous.marks.orEmpty(), it) } ?: previous.marks, analytics.final ?: previous.final,
-                analytics.attendance ?: previous.attendance, analytics.ranks ?: previous.ranks)))
+            var next = it.copy(analytics = it.analytics + (period.id to previous.merge(analytics)))
                 .record(SyncSection.ANALYTICS, System.currentTimeMillis(), 200)
             if (analytics.final != null) next = next.record(SyncSection.FINAL, System.currentTimeMillis(), 200)
             if (analytics.attendance != null) next = next.record(SyncSection.ATTENDANCE, System.currentTimeMillis(), 200)
@@ -513,14 +534,18 @@ class DnevnikStore(private val context: Context) {
     }
 
     suspend fun editData(expectedAccount: String? = null, update: (Snapshot) -> Snapshot) = lock.withLock {
-        if (expectedAccount != null && mutable.value.account?.cacheKey != expectedAccount) return@withLock
+        if (expectedAccount != null && (mutable.value.account?.cacheKey ?: if (mutable.value.manual) "manual" else null) != expectedAccount) return@withLock
         val current = mutable.value
         if (!current.linked) return@withLock
-        val data = update(current.data)
+        var data = update(current.data)
+        val now = System.currentTimeMillis()
+        val newEvents = if (current.demo) emptyList() else goalEvents(current.data, data, now)
+        if (newEvents.isNotEmpty()) data = data.appendEvents(newEvents, now, current.prefs.historyDays)
         val key = current.account?.cacheKey ?: if (current.manual) "manual" else "demo"
         if (!current.demo) db.put(SnapshotRow(key, current.account?.id ?: key, json.encodeToString(data)))
         mutable.value = current.copy(data = data)
         Notifications.updateLive(context, mutable.value)
+        Notifications.events(context, newEvents, mutable.value)
         Notifications.plan(context, mutable.value)
         DnevnikWidget().updateAllSafely(context)
     }

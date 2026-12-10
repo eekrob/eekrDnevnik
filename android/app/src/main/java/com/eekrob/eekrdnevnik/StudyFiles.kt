@@ -189,6 +189,8 @@ class StudyDownloads(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val jobs = mutableMapOf<Pair<String, String>, Job>()
+    var eventScope: ((String) -> String?)? = null
+    var onResult: ((String?, String, Boolean) -> Unit)? = null
     private val values = kotlinx.coroutines.flow.MutableStateFlow<List<Transfer>>(emptyList())
     val transfers: kotlinx.coroutines.flow.StateFlow<List<Transfer>> = values
     @Serializable private data class TransferRecord(val attachment: Attachment, val status: String, val relative: String? = null)
@@ -231,6 +233,7 @@ class StudyDownloads(private val context: Context) {
 
     fun start(owner: String, attachment: Attachment, refresh: (suspend () -> Attachment?)? = null) {
         val key = owner to attachment.url
+        val eventScope = eventScope?.invoke(owner)
         if (jobs[key]?.isActive == true) return
         fun update(status: Status) {
             val transfer = Transfer(owner, attachment, status)
@@ -252,10 +255,12 @@ class StudyDownloads(private val context: Context) {
                     StudyFiles.download(context, owner, fresh, report)
                 }
                 update(Status.Saved(file))
+                onResult?.invoke(eventScope, attachment.name, true)
             } catch (e: CancellationException) {
                 update(Status.Cancelled)
                 throw e
             } catch (e: Exception) {
+                onResult?.invoke(eventScope, attachment.name, false)
                 update(Status.Failed((e as? InvalidHomeworkDownload)?.message ?: "Не удалось скачать файл"))
             } finally { jobs.remove(key) }
         }

@@ -48,7 +48,9 @@ struct GradeCarousel: View {
                                     }
                                     Text(grade.subject).font(EekrType.body(14)).lineLimit(2)
                                     if entry.final { EekrCaption("Итоговая", tone: palette.accent) }
-                                    if store.prefs.showGradeDate != false { EekrCaption(grade.date.isEmpty ? "Дата не указана" : String(grade.date.prefix(10))) }
+                                    if let type = grade.workType { EekrCaption(type) }
+                                    if let lessonDate = grade.lessonDate { EekrCaption("Работа · " + lessonDate) }
+                                    if store.prefs.showGradeDate != false { EekrCaption(grade.date.isEmpty ? "Дата не указана" : "Выставлена · " + String(grade.date.prefix(10))) }
                                     if store.prefs.showGradeWeight != false, let weight = grade.weight { EekrCaption("Вес · " + formattedAverage(weight)) }
                                 }
                                 .padding(12).frame(width: 164, alignment: .leading)
@@ -77,7 +79,12 @@ struct GradeDetails: View {
                     Text(grade.value).font(EekrType.brand(40, .largeTitle))
                         .foregroundStyle(Color(eekrHex: gradeColorHex(grade.value, custom: store.prefs.gradeColors ?? [:])))
                     Text(grade.subject).font(EekrType.brand(16))
-                    EekrCaption("Дата из API · " + (grade.date.isEmpty ? "не указана" : grade.date))
+                    EekrCaption("Выставлена · " + (grade.date.isEmpty ? "не указано" : grade.date))
+                    if let date = grade.lessonDate { EekrCaption("Дата занятия · " + date) }
+                    if let name = grade.teacher { EekrCaption("Преподаватель · " + name) }
+                    if let work = grade.workType { EekrCaption("Тип работы · " + work) }
+                    if let type = grade.gradingType { EekrCaption("Система оценок · " + type) }
+                    if let value = grade.localizedValue, value != grade.value { EekrCaption("Представление · " + value) }
                     if let weight = grade.weight { EekrCaption("Вес · " + formattedAverage(weight)) }
                     if !grade.included { EekrCaption("Не учитывается в среднем") }
                     if let score = average(store.data.grades.filter { $0.subject == grade.subject }) {

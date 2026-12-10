@@ -93,6 +93,8 @@ final class ApiCompatibilityTests: XCTestCase {
         XCTAssertEqual(report.attendance, ["late": 1])
         XCTAssertEqual(report.ranks?.first?.position, 2)
         XCTAssertEqual(report.ranks?.first?.participants, 3)
+        XCTAssertEqual(report.officialAverages?["Математика"], 4.5)
+        XCTAssertEqual(report.attendanceRecords?.first?.lessonId, "30")
         let journal = try await client.journal(account, period, "2026-12-05", [], "test")
         XCTAssertEqual(journal.marks?.count, 2)
         XCTAssertEqual(journal.final?.first?.value, report.final?.first?.value)
@@ -112,5 +114,29 @@ final class ApiCompatibilityTests: XCTestCase {
         XCTAssertEqual(rules.weekLabel("2026-12-06", clock), "Чётная неделя")
         XCTAssertEqual(rules.weekLabel("2026-12-14", clock), "Чётная неделя")
         XCTAssertNil(ScheduleAppearance().weekLabel("2026-12-14", clock))
+    }
+    func testOfficialIDListsAndMarkMetadata() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = try Data(contentsOf: root.appendingPathComponent("shared/fixtures/academic-api.json"))
+        let routes = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture) as? Record)
+        let bodies = try routes.mapValues { try JSONSerialization.data(withJSONObject: $0) }
+        let client = DnevnikClient(transport: { path, _ in
+            if let body = bodies[path] { return ApiReply(status: 200, body: body) }
+            return ApiReply(status: 404, body: Data())
+        }, delay: { _ in })
+        let account = try await client.account("test")
+        XCTAssertEqual(account.groupId, "76543210000000001")
+        XCTAssertEqual(account.schoolId, "76543210000000002")
+        XCTAssertEqual(account.schools.first?.offsetSeconds, 21600)
+        let reply = try await client.gradesSnapshot(account, "2026-09-01","2026-09-07",[],"test")
+        let grade = try XCTUnwrap(reply.grades.first)
+        XCTAssertTrue(reply.complete)
+        XCTAssertEqual(grade.value, "4+")
+        XCTAssertEqual(grade.date, "2026-09-07T14:30:00")
+        XCTAssertEqual(grade.lessonDate, "2026-09-05")
+        XCTAssertEqual(grade.workType, "Практическая работа")
+        XCTAssertEqual(grade.weight, 2)
+        XCTAssertNil(average([grade]))
+        XCTAssertEqual(gradeColorHex("4+"), gradeColorHex("4"))
     }
 }

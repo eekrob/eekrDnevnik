@@ -25,6 +25,8 @@ struct Lesson: Codable, Identifiable, Hashable, Sendable {
     var cancelled = false
     var teacherIds: String? = nil
     var topic: String? = nil
+    var subjectId: String? = nil
+    var statusKnown: Bool? = nil
     var details: String {
         let time = [start, end].filter { !$0.isEmpty }.joined(separator: "–")
         return [time, room, teacher].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -42,6 +44,14 @@ struct Grade: Codable, Identifiable, Sendable {
     let date: String
     var weight: Double? = nil
     var included = true
+    var lessonId: String? = nil
+    var lessonDate: String? = nil
+    var subjectId: String? = nil
+    var teacher: String? = nil
+    var workType: String? = nil
+    var gradingType: String? = nil
+    var localizedValue: String? = nil
+    var number: Int? = nil
 }
 struct Attachment: Codable, Sendable {
     let name: String
@@ -86,6 +96,8 @@ struct ReportingPeriod: Codable, Identifiable, Hashable, Sendable {
     let name: String
     let start: String
     let end: String
+    var number: Int? = nil
+    var type: String? = nil
 }
 
 struct GroupRank: Codable, Identifiable, Sendable {
@@ -100,6 +112,18 @@ struct PeriodAnalytics: Codable, Sendable {
     var final: [Grade]?
     var attendance: [String: Int]?
     var ranks: [GroupRank]?
+    var officialAverages: [String: Double]?
+    var subjects: [String]?
+    var attendanceRecords: [AttendanceRecord]?
+}
+struct AttendanceRecord: Codable, Sendable, Identifiable {
+    let lessonId: String
+    let status: String
+    var date: String?
+    var created: String?
+    var subject: String?
+    var comment: String?
+    var id: String { lessonId }
 }
 
 struct ScheduleAppearance: Codable, Sendable {
@@ -133,6 +157,9 @@ struct StudyWorkspace: Codable, Sendable {
     var goals = [StudyEntryItem]()
     var flashcards = [StudyEntryItem]()
     var timerEnd: Date?
+    var timerStarted: Date?
+    var timerIsBreak: Bool?
+    var completedStudySeconds: Int?
 }
 
 struct Snapshot: Codable, Sendable {
@@ -312,7 +339,7 @@ func differences(_ before: [Lesson], _ after: [Lesson], _ date: Int64) -> [Chang
 }
 func average(_ grades: [Grade]) -> Double? {
     let numbers = grades.compactMap { mark -> (Double, Double)? in
-        guard mark.included, let value = Int(mark.value), (1...5).contains(value) else { return nil }
+        guard mark.included, mark.gradingType == nil || mark.gradingType?.lowercased() == "mark5", let value = Int(mark.value), (1...5).contains(value) else { return nil }
         let weight = mark.weight.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? 1
         return (Double(value), weight)
     }

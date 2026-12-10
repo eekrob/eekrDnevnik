@@ -9,7 +9,7 @@ enum class SyncSection(val key: String, val label: String) {
     ATTACHMENTS("attachments", "Вложения"), PERIODS("periods", "Учебные периоды")
 }
 @Serializable data class SectionSync(val attempted: Long = 0, val succeeded: Long = 0,
-    val status: Int? = null, val from: String? = null, val to: String? = null) {
+    val status: Int? = null, val from: String? = null, val to: String? = null, val complete: Boolean? = null) {
     val available get() = status?.let { it !in listOf(403, 404) }
     fun due(now: Long, interval: Long = 1_200_000) = now - maxOf(attempted, succeeded) >= interval
 }
@@ -80,9 +80,9 @@ object EventEngine {
     }
 }
 fun Snapshot.section(section: SyncSection) = syncSections[section.key] ?: SectionSync()
-fun Snapshot.record(section: SyncSection, at: Long, status: Int, from: String? = null, to: String? = null): Snapshot {
+fun Snapshot.record(section: SyncSection, at: Long, status: Int, from: String? = null, to: String? = null, complete: Boolean? = null): Snapshot {
     val info = section(section)
-    val next = if (status == 200) SectionSync(at, at, status, from, to) else info.copy(attempted = at, status = status)
+    val next = if (status == 200) SectionSync(at, at, status, from, to, complete) else info.copy(attempted = at, status = status)
     return copy(syncSections = syncSections + (section.key to next))
 }
 fun Snapshot.appendEvents(incoming: List<AcademicEvent>, at: Long, retention: Int) = copy(events =
@@ -91,18 +91,19 @@ fun Snapshot.appendEvents(incoming: List<AcademicEvent>, at: Long, retention: In
 fun mergeGrades(previous: List<Grade>, incoming: List<Grade>) = (incoming + previous).distinctBy(Grade::id).sortedByDescending(Grade::date)
 val defaultGradeColors = mapOf("5" to "4CAF70", "4" to "9ACC78", "3" to "F6AE52", "2" to "F06464", "1" to "B55375", "other" to "8197AC")
 fun gradeColorHex(value: String, custom: Map<String, String> = emptyMap()): String {
-    val key = if (value in defaultGradeColors) value else "other"
+    val base = if (value.matches(Regex("[1-5][+-]"))) value.take(1) else value
+    val key = if (base in defaultGradeColors) base else "other"
     return custom[key]?.takeIf { it.matches(Regex("[0-9a-fA-F]{6}")) } ?: defaultGradeColors.getValue(key)
 }
 
-fun journalCSV(rows: List<JournalRow>): String {
+fun journalCSV(rows: List<JournalRow>, official: Map<String, Double> = emptyMap()): String {
     fun quote(text: String): String {
         val cleaned = if (text.firstOrNull() in listOf('=', '+', '-', '@', '\t', '\r')) "'$text" else text
         return "\"" + cleaned.replace("\"", "\"\"") + "\""
     }
-    val table = listOf(listOf("Предмет", "Оценки", "Средний (расчётный)", "Итог")) + rows.map {
+    val table = listOf(listOf("Предмет", "Оценки", "Средний (официальный при наличии)", "Итог")) + rows.map {
         listOf(it.subject, it.marks.joinToString(" ") { grade -> grade.value },
-            average(it.marks)?.let { score -> "%.2f".format(java.util.Locale.ROOT, score) }.orEmpty(),
+            (official[it.subject] ?: average(it.marks))?.let { score -> "%.2f".format(java.util.Locale.ROOT, score) }.orEmpty(),
             it.finalMarks.joinToString(" ") { grade -> grade.value })
     }
     return "\uFEFF" + table.joinToString("\r\n", postfix = "\r\n") { row -> row.joinToString(";", transform = ::quote) }
@@ -155,19 +156,71 @@ fun analyticsEvents(previous: PeriodAnalytics?, incoming: PeriodAnalytics, perio
                 rank.id, "Изменилось место в группе", rank.subject, at, before = "${past.position} из ${past.participants}", after = "${rank.position} из ${rank.participants}"))
         }
     }
-    if (previous.attendance != null && incoming.attendance != null && previous.attendance != incoming.attendance && previous.attendance.values.sum() <= incoming.attendance.values.sum()) {
-        fun format(counts: Map<String, Int>) = counts.toSortedMap().entries.joinToString(", ") { "${it.key}: ${it.value}" }
-        add(AcademicEvent("attendance-${period.id}-$at", EventCategory.ATTENDANCE, period.id, "Изменилась статистика посещаемости",
-            period.name, at, before = format(previous.attendance), after = format(incoming.attendance)))
+    if (previous.attendanceRecords != null && incoming.attendanceRecords != null) {
+        val old = previous.attendanceRecords.associateBy(AttendanceRecord::lessonId)
+        incoming.attendanceRecords.forEach { record ->
+            val prior = old[record.lessonId]
+            if (prior?.status != record.status) {
+                val title = when {
+                    prior != null -> "Изменена отметка посещаемости"
+                    record.status.equals("absent", true) -> "Зафиксирован пропуск"
+                    record.status.equals("late", true) -> "Зафиксировано опоздание"
+                    else -> "Новая отметка посещаемости"
+                }
+                add(AcademicEvent("attendance-${period.id}-$at-${record.lessonId}", EventCategory.ATTENDANCE, record.lessonId,
+                    title, (record.subject ?: "Занятие") + " · " + record.status, at, record.created ?: record.date, prior?.status, record.status))
+            }
+        }
     }
 }
 fun PeriodAnalytics.merge(incoming: PeriodAnalytics) = PeriodAnalytics(
     incoming.marks?.let { mergeGrades(marks.orEmpty(), it) } ?: marks,
-    incoming.final?.let { mergeGrades(final.orEmpty(), it) } ?: final, incoming.attendance ?: attendance, incoming.ranks ?: ranks
+    incoming.final?.let { mergeGrades(final.orEmpty(), it) } ?: final, incoming.attendance ?: attendance, incoming.ranks ?: ranks,
+    incoming.officialAverages ?: officialAverages, incoming.subjects ?: subjects,
+    incoming.attendanceRecords?.let { (it + attendanceRecords.orEmpty()).distinctBy(AttendanceRecord::lessonId) } ?: attendanceRecords
 )
 
 fun nextSummary(now: java.time.Instant, zone: java.time.ZoneId, hour: Int, weekly: Boolean): java.time.Instant? {
     val today = now.atZone(zone).toLocalDate()
     return (0L..7L).map { today.plusDays(it) }.filter { !weekly || it.dayOfWeek == java.time.DayOfWeek.SUNDAY }
         .map { it.atTime(hour.coerceIn(0,23), 0).atZone(zone).toInstant() }.firstOrNull { it > now }
+}
+
+fun systemEvents(previous: Snapshot, incoming: Snapshot, at: Long): List<AcademicEvent> {
+    val old = SyncSection.entries.map(previous::section)
+    val updated = SyncSection.entries.map(incoming::section)
+    if (old.none { it.status == 401 } && updated.any { it.status == 401 }) {
+        return listOf(AcademicEvent("system-auth-$at", EventCategory.SYSTEM, "auth", "Необходим повторный вход", "API отклонил авторизацию", at))
+    }
+    fun temporary(state: SectionSync) = state.status?.let { it == 0 || it == 429 || it >= 500 } == true
+    if (old.none(::temporary) && updated.any { temporary(it) && it.succeeded > 0 }) {
+        return listOf(AcademicEvent("system-sync-$at", EventCategory.SYSTEM, "sync", "Ошибка синхронизации", "Сохранённые данные остаются доступны", at))
+    }
+    if (old.any(::temporary) && updated.none(::temporary)) {
+        return listOf(AcademicEvent("system-resumed-$at", EventCategory.SYSTEM, "sync", "Синхронизация восстановлена", "Учебные данные обновлены", at))
+    }
+    return emptyList()
+}
+fun goalEvents(before: Snapshot, after: Snapshot, at: Long): List<AcademicEvent> {
+    val old = before.study.goals.associateBy(StudyEntryItem::id)
+    return after.study.goals.mapNotNull { goal ->
+        val prior = old[goal.id] ?: return@mapNotNull null
+        if (goal.target <= 0 || goal.count < goal.target || prior.count >= goal.target) null
+        else AcademicEvent("goal-$at-${goal.id}", EventCategory.GRADES, goal.id, "Достигнута учебная цель", goal.title, at)
+    }
+}
+
+fun retainLessonMetadata(previous: List<Lesson>, incoming: List<Lesson>): List<Lesson> {
+    val old = previous.associateBy(Lesson::id)
+    return incoming.map { row ->
+        val prior = old[row.id] ?: return@map row
+        val sameSlot = row.date == prior.date && row.number == prior.number
+        row.copy(start = if (sameSlot && row.start.isBlank()) prior.start else row.start,
+            end = if (sameSlot && row.end.isBlank()) prior.end else row.end,
+            cancelled = if (row.statusKnown == false) prior.cancelled else row.cancelled,
+            name = if (row.name == "Предмет не указан") prior.name else row.name,
+            room = row.room.ifBlank { prior.room },
+            teacher = if (row.teacher.isBlank() && (row.teacherIds == null || row.teacherIds == prior.teacherIds)) prior.teacher else row.teacher,
+            subjectId = row.subjectId ?: prior.subjectId, teacherIds = row.teacherIds ?: prior.teacherIds, topic = row.topic ?: prior.topic)
+    }
 }

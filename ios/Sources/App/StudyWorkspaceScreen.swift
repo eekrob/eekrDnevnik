@@ -100,12 +100,30 @@ struct StudyWorkspaceScreen: View {
             }
             Button("Запустить таймер") {
                 let end = Date().addingTimeInterval(TimeInterval(minutes * 60))
-                mutate { $0.timerEnd = end }
+                mutate { $0.timerStarted = Date(); $0.timerEnd = end; $0.timerIsBreak = false }
             }.buttonStyle(EekrButtonStyle(emphasized: true))
+            EekrCaption("Завершённые учебные таймеры · \((workspace.completedStudySeconds ?? 0) / 60) мин")
+            HStack {
+                Button("Pomodoro · 25 мин") {
+                    mutate { $0.timerStarted = Date(); $0.timerEnd = Date().addingTimeInterval(25 * 60); $0.timerIsBreak = false }
+                }.buttonStyle(EekrButtonStyle())
+                Button("Перерыв · 5 мин") {
+                    mutate { $0.timerStarted = Date(); $0.timerEnd = Date().addingTimeInterval(5 * 60); $0.timerIsBreak = true }
+                }.buttonStyle(EekrButtonStyle())
+            }
             if workspace.timerEnd != nil {
-                Button("Сбросить таймер") { mutate { $0.timerEnd = nil } }.buttonStyle(EekrButtonStyle())
+                Button("Сбросить таймер") { mutate { $0.timerEnd = nil; $0.timerStarted = nil } }.buttonStyle(EekrButtonStyle())
             }
             if !store.prefs.notifications { EekrCaption("Звуковой сигнал доступен при включённых учебных уведомлениях") }
+        }.task(id: workspace.timerEnd) {
+            guard let end = workspace.timerEnd, workspace.timerStarted != nil else { return }
+            if end > .now { try? await Task.sleep(nanoseconds: UInt64(max(0, min(end.timeIntervalSinceNow, 86400)) * 1_000_000_000)) }
+            guard !Task.isCancelled, end <= .now else { return }
+            mutate { data in
+                guard data.timerEnd == end, let start = data.timerStarted else { return }
+                if data.timerIsBreak != true { data.completedStudySeconds = (data.completedStudySeconds ?? 0) + max(0, Int(end.timeIntervalSince(start))) }
+                data.timerStarted = nil
+            }
         }
     }
 
@@ -163,20 +181,35 @@ struct StudyWorkspaceScreen: View {
     private var flashcards: some View {
         VStack(alignment: .leading, spacing: 10) {
             let cards = workspace.flashcards
-            if !cards.isEmpty {
-                let item = cards[min(card, cards.count - 1)]
+            let due = cards.filter { ($0.deadline ?? .distantPast) <= Date() }
+            EekrCaption("К повторению: \(due.count) из \(cards.count)")
+            if !due.isEmpty {
+                let item = due[min(card, due.count - 1)]
                 EekrCard {
-                    EekrCaption("Карточка \(min(card + 1, cards.count)) из \(cards.count)")
                     Text(item.title).font(EekrType.brand(14))
-                    if reveal { Text(item.detail) }
-                    Button(reveal ? "Следующая карточка" : "Показать ответ") {
-                        if reveal { card = (card + 1) % cards.count }
-                        reveal.toggle()
-                    }.buttonStyle(EekrButtonStyle(emphasized: true))
+                    if reveal {
+                        Text(item.detail)
+                        HStack {
+                            Button("Повторить позже") { review(item, correct: false) }.buttonStyle(EekrButtonStyle())
+                            Button("Помню") { review(item, correct: true) }.buttonStyle(EekrButtonStyle(emphasized: true))
+                        }
+                    } else { Button("Показать ответ") { reveal = true }.buttonStyle(EekrButtonStyle(emphasized: true)) }
                 }
-            }
+            } else if !cards.isEmpty { EekrCaption("Все карточки на сегодня повторены") }
             collection("Вопрос", "Ответ", cards, \.flashcards)
         }
+    }
+
+    private func review(_ item: StudyEntryItem, correct: Bool) {
+        let intervals = [1, 3, 7, 14, 30]
+        mutate { workspace in
+            guard let index = workspace.flashcards.firstIndex(where: { $0.id == item.id }) else { return }
+            let level = min(4, max(0, workspace.flashcards[index].count))
+            workspace.flashcards[index].count = correct ? min(5, level + 1) : 0
+            workspace.flashcards[index].deadline = Date().addingTimeInterval(correct ? TimeInterval(intervals[level] * 86_400) : 600)
+        }
+        reveal = false
+        card = 0
     }
 
     private func collection(_ label: String, _ detailLabel: String, _ items: [StudyEntryItem],
@@ -197,7 +230,8 @@ struct StudyWorkspaceScreen: View {
             if editing != nil { Button("Отменить редактирование") { reset() }.buttonStyle(EekrButtonStyle()) }
             ForEach(items) { item in
                 row(item, at: path) {
-                    if section == "Блокнот" { Text(item.detail) }
+                    if section == "Блокнот" { Text(LocalizedStringKey(item.detail)) }
+                    if section == "Карточки", let due = item.deadline { EekrCaption("Повторение · " + due.formatted(.dateTime.day().month().hour().minute())) }
                     Button("Изменить") { editing = item; title = item.title; detail = item.detail }.buttonStyle(EekrButtonStyle())
                 }
             }

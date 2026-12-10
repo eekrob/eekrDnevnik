@@ -2,6 +2,7 @@ package com.eekrob.eekrdnevnik
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +24,7 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun JournalDialog(state: AppState, close: () -> Unit) {
     val context = LocalContext.current
@@ -45,9 +47,10 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
     var sorting by remember { mutableStateOf("По алфавиту") }
     var compact by remember { mutableStateOf(false) }
     val subjects = state.data.lessons.filter { period == null || it.date in period.start..period.end }.map(Lesson::name)
-    val rows = journalRows(marks.orEmpty(), report?.final.orEmpty(), subjects).filter { it.subject.contains(query, true) }.let { list ->
+    val official = report?.officialAverages.orEmpty()
+    val rows = journalRows(marks.orEmpty(), report?.final.orEmpty(), subjects + report?.subjects.orEmpty()).filter { it.subject.contains(query, true) }.let { list ->
         when (sorting) {
-            "По среднему" -> list.sortedByDescending { average(it.marks) ?: 0.0 }
+            "По среднему" -> list.sortedByDescending { official[it.subject] ?: average(it.marks) ?: 0.0 }
             "По количеству" -> list.sortedByDescending { it.marks.size }
             else -> list
         }
@@ -101,33 +104,32 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
                             EekrMenu(sorting, listOf("По алфавиту", "По среднему", "По количеству"), { it }) { sorting = it }
                             EekrToggle("Компактный журнал", compact) { compact = it }
                             EekrMenu("Экспорт PNG / PDF / CSV", listOf("PNG","PDF","CSV"), { it }) { kind ->
-                                runCatching { shareJournal(context, rows, kind) }.onFailure { message = "Не удалось подготовить файл. Для большого журнала выбери PDF или CSV." }
+                                runCatching { shareJournal(context, rows, official, kind) }.onFailure { message = "Не удалось подготовить файл. Для большого журнала выбери PDF или CSV." }
                             }
-                            Caption("Среднее расчётное · предметы из кэша")
-                            Row(Modifier.horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Caption("Предмет", Eekr.current.accent); Spacer(Modifier.width(42.dp))
-                                Box(Modifier.width(if (compact) 144.dp else 190.dp)) { Caption("Оценки") }
-                                Box(Modifier.width(68.dp)) { Caption("Средний") }; Box(Modifier.width(62.dp)) { Caption("Итог") }
-                            }
+                            Caption("Среднее: официальное при наличии (✓), иначе расчётное (~)")
+
                         }
                         else if (marks != null) Caption("Оценок за этот период пока нет")
                     }
-                    items(rows, key = JournalRow::subject) { row -> JournalGradeRow(row, state.prefs, compact, scroll) { mark = it } }
+                    if (rows.isNotEmpty()) stickyHeader {
+                        Row(Modifier.horizontalScroll(scroll).background(Eekr.current.surface).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.width(112.dp)) { Caption("Предмет", Eekr.current.accent) }
+                            Box(Modifier.width(if (compact) 144.dp else 190.dp)) { Caption("Оценки") }
+                            Box(Modifier.width(68.dp)) { Caption("Средний") }; Box(Modifier.width(62.dp)) { Caption("Итог") }
+                        }
+                    }
+                    items(rows, key = JournalRow::subject) { row -> JournalGradeRow(row, state.prefs, compact, scroll, official[row.subject]) { mark = it } }
                 }
             }
         }
     }
-    mark?.let { grade ->
-        AlertDialog(onDismissRequest = { mark = null }, title = { Text("Оценка") },
-            text = { Text(journalGradeDetail(grade)) },
-            confirmButton = { TextButton(onClick = { mark = null }) { Text("Закрыть") } })
-    }
+    mark?.let { grade -> GradeDetailsDialog(state, grade) { mark = null } }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun JournalGradeRow(row: JournalRow, prefs: Preferences, compact: Boolean,
-                            scroll: androidx.compose.foundation.ScrollState, selectMark: (Grade) -> Unit) {
+                            scroll: androidx.compose.foundation.ScrollState, official: Double?, selectMark: (Grade) -> Unit) {
     Row(Modifier.horizontalScroll(scroll).background(Eekr.current.surface, RoundedCornerShape(9.dp)).padding(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(row.subject, Modifier.width(112.dp), style = MaterialTheme.typography.titleSmall)
@@ -141,18 +143,18 @@ private fun JournalGradeRow(row: JournalRow, prefs: Preferences, compact: Boolea
                 }
             }
         }
-        Box(Modifier.width(68.dp)) { Caption(average(row.marks)?.let(::formatAverage) ?: "—") }
-        Box(Modifier.width(62.dp)) { Caption(row.finalMarks.joinToString(" / ") { it.value }, Eekr.current.accent) }
+        Box(Modifier.width(68.dp)) { Caption(official?.let { "✓ " + formatAverage(it) } ?: average(row.marks)?.let { "~ " + formatAverage(it) } ?: "—") }
+        Column(Modifier.width(62.dp)) { row.finalMarks.forEach { grade -> TextButton({ selectMark(grade) }) { Text(grade.value, color = Eekr.current.accent) } } }
     }
 }
 
-private fun shareJournal(context: android.content.Context, rows: List<JournalRow>, kind: String) {
+private fun shareJournal(context: android.content.Context, rows: List<JournalRow>, official: Map<String, Double>, kind: String) {
     val file = if (kind == "CSV") {
         val folder = context.cacheDir.resolve("schedule").apply { mkdirs() }
-        folder.resolve("eekr-${java.util.UUID.randomUUID()}.csv").apply { writeText(journalCSV(rows)) }
+        folder.resolve("eekr-${java.util.UUID.randomUUID()}.csv").apply { writeText(journalCSV(rows, official)) }
     } else {
         val lines = rows.map { row ->
-            row.subject + " · Средний (расчётный): " + (average(row.marks)?.let(::formatAverage) ?: "—") +
+            row.subject + " · Средний: " + (official[row.subject]?.let { formatAverage(it) + " (официальный)" } ?: average(row.marks)?.let { formatAverage(it) + " (расчётный)" } ?: "—") +
                 " · Итог: " + row.finalMarks.joinToString(", ") { it.value } + "\n" + row.marks.joinToString(" ") { it.value }
         }
         ScheduleExport.prepareText(context, "Журнал", lines, kind == "PDF") ?: error("Export failed")

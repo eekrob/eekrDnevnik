@@ -61,7 +61,9 @@ fun GradeCarousel(state: AppState) {
                     }
                     Text(grade.subject, maxLines = 2)
                     if (finalMark) Caption("Итоговая", Eekr.current.accent)
-                    if (state.prefs.showGradeDate) Caption(grade.date.take(10).ifBlank { "Дата не указана" })
+                    grade.workType?.let { Caption(it) }
+                    grade.lessonDate?.let { Caption("Работа · $it") }
+                    if (state.prefs.showGradeDate) Caption(grade.date.take(10).let { if (it.isBlank()) "Дата не указана" else "Выставлена · $it" })
                     if (state.prefs.showGradeWeight) grade.weight?.let { Caption("Вес · ${formatAverage(it)}") }
                 }
             }
@@ -79,7 +81,12 @@ fun GradeDetailsDialog(state: AppState, grade: Grade, close: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(grade.value, color = gradeColor(grade, state.prefs), fontFamily = EekrBrand.current, fontSize = 36.sp)
-                Caption("Дата из API · " + grade.date.ifBlank { "не указана" })
+                Caption("Выставлена · " + grade.date.ifBlank { "не указана" })
+                grade.lessonDate?.let { Caption("Дата занятия · $it") }
+                grade.teacher?.let { Caption("Преподаватель · $it") }
+                grade.workType?.let { Caption("Тип работы · $it") }
+                grade.gradingType?.let { Caption("Система оценок · $it") }
+                grade.localizedValue?.takeIf { it != grade.value }?.let { Caption("Представление · $it") }
                 grade.weight?.let { Caption("Вес · ${formatAverage(it)}") }
                 if (!grade.included) Caption("Не учитывается в среднем")
                 average(state.data.grades.filter { it.subject == grade.subject })?.let { Caption("Средний по кэшу · ${formatAverage(it)}") }
