@@ -27,7 +27,13 @@ enum class SyncMode(val key: String, val label: String) {
 @Serializable data class AcademicEvent(val id: String, val category: EventCategory, val objectId: String,
     val title: String, val detail: String, val detected: Long, val date: String? = null,
     val before: String? = null, val after: String? = null, val read: Boolean = false,
-    val archived: Boolean = false, val pinned: Boolean = false)
+    val archived: Boolean = false, val pinned: Boolean = false, val favorite: Boolean = false) {
+    val important: Boolean get() = when (category) {
+        EventCategory.SYSTEM -> objectId in listOf("auth","sync") && title != "Синхронизация восстановлена"
+        EventCategory.SCHEDULE -> title.split(" · ").any { it in listOf("Отмена", "Перенос", "Время", "Убрано из расписания") }
+        else -> title in listOf("Оценка удалена", "Изменился срок задания")
+    }
+}
 object EventEngine {
     private fun stable(id: String) = id.isNotEmpty() && id.all { it in '0'..'9' }
     fun grades(previous: List<Grade>, incoming: List<Grade>, baseline: SectionSync, at: Long,
@@ -86,7 +92,7 @@ fun Snapshot.record(section: SyncSection, at: Long, status: Int, from: String? =
     return copy(syncSections = syncSections + (section.key to next))
 }
 fun Snapshot.appendEvents(incoming: List<AcademicEvent>, at: Long, retention: Int) = copy(events =
-    (incoming + events).filter { it.pinned || it.detected >= at - retention.coerceIn(1, 365) * 86_400_000L }
+    (incoming + events).filter { it.pinned || it.favorite || it.detected >= at - retention.coerceIn(1, 365) * 86_400_000L }
         .distinctBy { it.id }.sortedWith(compareByDescending<AcademicEvent> { it.detected }.thenByDescending { it.id }))
 fun mergeGrades(previous: List<Grade>, incoming: List<Grade>) = (incoming + previous).distinctBy(Grade::id).sortedByDescending(Grade::date)
 val defaultGradeColors = mapOf("5" to "4CAF70", "4" to "9ACC78", "3" to "F6AE52", "2" to "F06464", "1" to "B55375", "other" to "8197AC")

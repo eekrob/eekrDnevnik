@@ -167,7 +167,7 @@ struct RootScreen: View {
         case "homework": HomeworkScreen(store: store)
         case "settings": SettingsScreen(store: store, unlocked: $unlocked)
         case "changes": ChangesScreen(changes: store.data.changes)
-        default: Dashboard(store: store)
+        default: Dashboard(store: store).environment(\.eekr, EekrPalette(store.prefs, light: (scheme ?? systemTheme) == .light, dashboard: true))
         }
     }
 
@@ -200,7 +200,7 @@ struct RootScreen: View {
                         ChangesScreen(changes: store.data.changes)
                     }
                 } else {
-                    Dashboard(store: store)
+                    Dashboard(store: store).environment(\.eekr, EekrPalette(store.prefs, light: (scheme ?? systemTheme) == .light, dashboard: true))
                 }
             }
             Tab(AppTab.schedule.label, systemImage: AppTab.schedule.icon, value: AppTab.schedule.rawValue) {

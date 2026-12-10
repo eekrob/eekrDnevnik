@@ -127,14 +127,22 @@ struct EventsScreen: View {
     @State private var filter = "Все"
     @State private var selected: AcademicEvent?
     @State private var confirmClear = false
+    @State private var sourceGrade: Grade?
+    @State private var sourceLesson: Lesson?
     private var visible: [AcademicEvent] {
         (store.data.events ?? []).filter { event in
             (category == nil || category == event.category) &&
             (filter == "Архив" ? event.archived : !event.archived) &&
             (filter != "Непрочитанные" || !event.read) &&
             (filter != "Закреплённые" || event.pinned) &&
+            (filter != "Избранное" || event.favorite == true) && (filter != "Важные" || event.important) &&
             (query.isEmpty || (event.title + " " + event.detail).localizedCaseInsensitiveContains(query))
         }.sorted { $0.pinned != $1.pinned ? $0.pinned : $0.detected > $1.detected }
+    }
+    private func grade(for event: AcademicEvent) -> Grade? {
+        guard event.category == .grades else { return nil }
+        let history = (store.data.analytics ?? [:]).values.flatMap { ($0.marks ?? []) + ($0.final ?? []) }
+        return (store.data.grades + history).first { $0.id == event.objectId }
     }
     private func group(_ event: AcademicEvent) -> String {
         if event.pinned { return "Закреплённые" }
@@ -163,7 +171,7 @@ struct EventsScreen: View {
                     ForEach(EventCategory.allCases, id: \.self) { item in Button(item.label) { category = item } }
                 }
                 EekrMenu("Показать", value: filter) {
-                    ForEach(["Все", "Непрочитанные", "Закреплённые", "Архив"], id: \.self) { item in Button(item) { filter = item } }
+                    ForEach(["Все", "Непрочитанные", "Важные", "Избранное", "Закреплённые", "Архив"], id: \.self) { item in Button(item) { filter = item } }
                 }
                 Button("Прочитать все") {
                     store.edit { snapshot in snapshot.events = snapshot.events?.map { event in var copy = event; copy.read = true; return copy } }
@@ -186,6 +194,7 @@ struct EventsScreen: View {
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.buttonStyle(.plain)
                         HStack {
+                            Button { modify(event.id) { $0.favorite = !($0.favorite ?? false) } } label: { Image(systemName: event.favorite == true ? "star.fill" : "star") }.accessibilityLabel(event.favorite == true ? "Убрать из избранного" : "В избранное")
                             Button(event.pinned ? "Открепить" : "Закрепить") { modify(event.id) { $0.pinned.toggle() } }
                             Spacer()
                             Button(event.archived ? "Вернуть" : "Архив") { modify(event.id) { $0.archived.toggle() } }
@@ -208,9 +217,31 @@ struct EventsScreen: View {
                         Text(event.detail)
                         if let before = event.before { EekrCaption("Было · " + before) }
                         if let after = event.after { EekrCaption("Стало · " + after) }
+                        if let mark = grade(for: event) {
+                            Button("Открыть оценку") { sourceGrade = mark }.buttonStyle(EekrButtonStyle())
+                        }
+                        if event.category == .schedule, let lesson = store.data.lessons.first(where: { $0.id == event.objectId }) {
+                            Button("Открыть занятие") { sourceLesson = lesson }.buttonStyle(EekrButtonStyle())
+                        }
+                        if event.category == .homework, let task = store.data.tasks.first(where: { $0.id == event.objectId }) {
+                            Divider()
+                            Text(task.subject).font(EekrType.brand(13))
+                            Text(task.text)
+                            EekrCaption("Срок · " + task.date)
+                            Toggle("Выполнено (локально)", isOn: Binding(get: { store.data.done.contains(task.id) }, set: { value in store.edit { data in if value { data.done.insert(task.id) } else { data.done.remove(task.id) } } }))
+                            ForEach(task.attachments.indices, id: \.self) { index in
+                                let attachment = task.attachments[index]
+                                let owner = store.account?.id ?? (store.manual ? "manual" : "demo")
+                                StudyAttachmentRow(file: attachment, owner: owner, downloads: store.downloads) {
+                                    try await store.reloadAttachment(task.id, attachment, owner: owner)
+                                }
+                            }
+                        }
                         Button("Перейти к разделу") { store.route = event.category == .grades ? "grades" : event.category == .schedule ? "schedule" : event.category == .homework ? "homework" : "settings"; selected = nil; dismiss() }.buttonStyle(EekrButtonStyle())
                     }
                 }.navigationTitle("Событие")
+                    .sheet(item: $sourceGrade) { GradeDetails(store: store, grade: $0) }
+                    .sheet(item: $sourceLesson) { LessonDetails(lesson: $0, store: store) }
             }
         }
         .task(id: initialEvent) {

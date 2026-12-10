@@ -65,6 +65,12 @@ struct AcademicEvent: Codable, Identifiable, Sendable {
     var read = false
     var archived = false
     var pinned = false
+    var favorite: Bool? = nil
+    var important: Bool {
+        if category == .system { return ["auth","sync"].contains(objectId) && title != "Синхронизация восстановлена" }
+        if category == .schedule { return ["Отмена", "Перенос", "Время", "Убрано из расписания"].contains { title.components(separatedBy: " · ").contains($0) } }
+        return title == "Оценка удалена" || title == "Изменился срок задания"
+    }
 }
 enum EventEngine {
     private static func stable(_ id: String) -> Bool {
@@ -134,7 +140,7 @@ extension Snapshot {
     mutating func appendEvents(_ incoming: [AcademicEvent], at: Int64, retention: Int) {
         var seen = Set<String>()
         let threshold = at - Int64(max(1, min(365, retention))) * 86_400_000
-        events = (incoming + (events ?? [])).filter { ($0.pinned || $0.detected >= threshold) && seen.insert($0.id).inserted }
+        events = (incoming + (events ?? [])).filter { ($0.pinned || $0.favorite == true || $0.detected >= threshold) && seen.insert($0.id).inserted }
             .sorted { ($0.detected, $0.id) > ($1.detected, $1.id) }
     }
 }

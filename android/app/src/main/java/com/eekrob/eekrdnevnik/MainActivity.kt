@@ -219,18 +219,23 @@ class MainActivity : FragmentActivity() {
         val level = LocalGlassLevel.current
         val holder = rememberSaveableStateHolder()
         val denseNav = LocalConfiguration.current.screenHeightDp < 400
+        val narrowHeader = LocalConfiguration.current.screenWidthDp < 380
         var searching by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             val headerEffect = glassSurface(androidx.compose.foundation.shape.RoundedCornerShape(20.dp), state.prefs.glassHeader)
             Row(Modifier.fillMaxWidth().then(headerEffect).padding(horizontal = p.inset.dp, vertical = if (denseNav) 2.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("eekrDnevnik", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text("eekrDnevnik", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    fontSize = if (narrowHeader) 15.sp else MaterialTheme.typography.titleMedium.fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "Поиск", tint = p.accent) }
                 IconButton(onClick = { route.value = "events" }) {
                     BadgedBox(badge = { val unread = state.data.events.count { !it.read && !it.archived }; if (unread > 0) Badge { Text(unread.coerceAtMost(99).toString()) } }) {
                         Icon(Icons.Outlined.Notifications, "Учебные события", tint = p.accent)
                     }
                 }
-                if (state.demo || state.manual) Caption(if (state.demo) "Демонстрация" else "Ручной режим", p.accent)
+                if (state.demo || state.manual) {
+                    if (narrowHeader) Caption(if (state.demo) "Демо" else "Локально", p.accent)
+                    else Caption(if (state.demo) "Демонстрация" else "Ручной режим", p.accent)
+                }
                 else IconButton(onClick = { lifecycleScope.launch { dnevnik.refresh(force = true) } }, enabled = !state.busy) {
                     Icon(Icons.Outlined.Refresh, "Обновить", tint = p.accent)
                 }
@@ -249,7 +254,15 @@ class MainActivity : FragmentActivity() {
                                 "homework" -> HomeworkScreen(state)
                                 "settings" -> SettingsScreen(state)
                                 "changes" -> ChangesScreen(state.data.changes)
-                                else -> if (page.startsWith("events")) EventCenter(state, page.substringAfter("/", "").ifBlank { null }) { route.value = it } else Dashboard(state)
+                                else -> if (page.startsWith("events")) EventCenter(state, page.substringAfter("/", "").ifBlank { null }) { route.value = it } else {
+                                    val density = when (state.prefs.dashboardDensity) {
+                                        "compact" -> p.copy(spacing = 8, inset = 12)
+                                        "standard" -> p.copy(spacing = 12, inset = 18)
+                                        "expanded" -> p.copy(spacing = 18, inset = 22)
+                                        else -> p
+                                    }
+                                    CompositionLocalProvider(Eekr provides density) { Dashboard(state) }
+                                }
                             }
                         }
                     }
@@ -615,7 +628,12 @@ class MainActivity : FragmentActivity() {
                     }
                     if (error.isNotBlank()) Caption(error, Eekr.current.error)
                     EekrButton("Блоки главной") { order = !order }
-                    if (order) DashboardOrder(prefs) { list -> change { it.copy(dashboard = list) } }
+                    if (order) {
+                        val densities = linkedMapOf("system" to "Как в интерфейсе", "compact" to "Компактный", "standard" to "Стандартный", "expanded" to "Расширенный")
+                        EekrMenu("Плотность · " + (densities[prefs.dashboardDensity] ?: "Стандартный"), densities.keys.toList(), { densities.getValue(it) }) { density -> change { it.copy(dashboardDensity = density) } }
+                        DashboardOrder(prefs) { list -> change { it.copy(dashboard = list) } }
+                        EekrButton("Предпросмотр на главной") { route.value = "home" }
+                    }
                 }
             }
             item { GlassSettings(prefs, ::change) }

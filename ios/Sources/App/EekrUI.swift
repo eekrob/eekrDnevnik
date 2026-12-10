@@ -38,7 +38,7 @@ struct EekrPalette {
         name == "eekr Light" || themes[name]?["appearance"] == "light"
     }
 
-    init(_ preferences: Preferences = Preferences(), light: Bool = false) {
+    init(_ preferences: Preferences = Preferences(), light: Bool = false, dashboard: Bool = false) {
         let preset = Self.themes[preferences.theme] ?? [:]
         let defaults = Self.tokens[(light || Self.usesLightAppearance(preferences.theme)) ? "light" : "dark"] as? [String: String] ?? [:]
         let source = defaults.merging(preset) { _, value in value }
@@ -65,8 +65,10 @@ struct EekrPalette {
         error = color("error", "FF8886")
         radius = size["card"] ?? 16
         control = size["control"] ?? 11
-        spacing = preferences.compact ? 8 : size["spacing"] ?? 12
-        inset = preferences.compact ? 12 : size["inset"] ?? 18
+        let density = dashboard ? preferences.dashboardDensity : nil
+        let compact = density == "compact" || ((density == nil || density == "system") && preferences.compact)
+        spacing = density == "expanded" ? 18 : compact ? 8 : size["spacing"] ?? 12
+        inset = density == "expanded" ? 22 : compact ? 12 : size["inset"] ?? 18
         opacity = preferences.opacity
         animation = (size["animationMs"] ?? 180) / 1000
         glass = preferences.theme == "eekr Glass"

@@ -22,6 +22,9 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -79,6 +82,9 @@ fun GlassNavBar(prefs: Preferences, page: String, backdrop: Backdrop?, level: Gl
     val target = destinations.indexOfFirst { it.id == page }.coerceAtLeast(0)
     BoxWithConstraints(modifier.fillMaxWidth().then(surface).padding(5.dp)) {
         val width = maxWidth / destinations.size
+        val fontScale = LocalDensity.current.fontScale
+        val abbreviated = width < 72.dp || fontScale > 1.15f
+        val showLabels = fontScale <= 1.6f && width >= 45.dp
         val direction = LocalLayoutDirection.current
         val offset by animateDpAsState(targetValue = width * target,
             animationSpec = if (prefs.glassMotion) spring(dampingRatio = .72f, stiffness = 420f) else snap(), label = "glass-tab")
@@ -88,16 +94,17 @@ fun GlassNavBar(prefs: Preferences, page: String, backdrop: Backdrop?, level: Gl
             destinations.forEachIndexed { i, tab ->
                 val targetModifier = Modifier.weight(1f).heightIn(min = if (dense) 44.dp else 58.dp)
                     .selectable(selected = i == target, onClick = { select(tab.id) }, role = Role.Tab)
+                    .semantics { contentDescription = tab.title }
                     .padding(vertical = if (dense) 3.dp else 8.dp, horizontal = 1.dp)
                 val tone = if (i == target) p.text else p.muted
                 val iconTone = if (i == target) p.accent else p.muted
+                val label = if (abbreviated) when(tab.id) { "schedule" -> "Распис."; "settings" -> "Настр."; else -> tab.title } else tab.title
                 if (dense) Row(targetModifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     Icon(tab.icon, contentDescription = null, tint = iconTone, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text(tab.title, color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp)
+                    if (showLabels) { Spacer(Modifier.width(3.dp)); Text(label, color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.sp) }
                 } else Column(targetModifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Icon(tab.icon, contentDescription = null, tint = iconTone, modifier = Modifier.size(22.dp))
-                    Text(tab.title, color = tone, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 10.sp,
+                    if (showLabels) Text(label, color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = if (abbreviated) 9.sp else 10.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
 

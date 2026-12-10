@@ -2,6 +2,8 @@ package com.eekrob.eekrdnevnik
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -119,6 +121,8 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
     var filter by remember { mutableStateOf("Все") }
     var selected by remember(initialEvent) { mutableStateOf(state.data.events.firstOrNull { it.id == initialEvent }) }
     var clear by remember { mutableStateOf(false) }
+    var sourceGrade by remember { mutableStateOf<Grade?>(null) }
+    var sourceExpanded by remember(initialEvent) { mutableStateOf(false) }
     fun change(id: String, update: (AcademicEvent) -> AcademicEvent) {
         scope.launch { context.dnevnik.editData(owner) { snapshot -> snapshot.copy(events = snapshot.events.map { if (it.id == id) update(it) else it }) } }
     }
@@ -126,6 +130,7 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
     val rows = state.data.events.filter { event ->
         (category == null || category == event.category) && (event.archived == (filter == "Архив")) &&
             (filter != "Непрочитанные" || !event.read) && (filter != "Закреплённые" || event.pinned) &&
+            (filter != "Избранное" || event.favorite) && (filter != "Важные" || event.important) &&
             (query.isBlank() || (event.title + " " + event.detail).contains(query, true))
     }.sortedWith(compareByDescending<AcademicEvent> { it.pinned }.thenByDescending { it.detected })
     fun group(event: AcademicEvent): String {
@@ -140,20 +145,21 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
             EekrField(query, { query = it }, "Поиск")
             EekrMenu(category?.label ?: "Все категории", listOf<EventCategory?>(null) + EventCategory.entries,
                 { it?.label ?: "Все категории" }) { category = it }
-            EekrMenu(filter, listOf("Все", "Непрочитанные", "Закреплённые", "Архив"), { it }) { filter = it }
+            EekrMenu(filter, listOf("Все", "Непрочитанные", "Важные", "Избранное", "Закреплённые", "Архив"), { it }) { filter = it }
             EekrButton("Прочитать все") { scope.launch { context.dnevnik.editData(owner) { it.copy(events = it.events.map { event -> event.copy(read = true) }) } } }
         }
         if (rows.isEmpty()) item { EekrEmpty("Событий нет") }
         items(rows, key = AcademicEvent::id) { event ->
             if (rows.firstOrNull { group(it) == group(event) }?.id == event.id) Caption(group(event), Eekr.current.accent)
             EekrCard {
-                Column(Modifier.fillMaxWidth().clickable { change(event.id) { it.copy(read = true) }; selected = event }) {
+                Column(Modifier.fillMaxWidth().clickable { change(event.id) { it.copy(read = true) }; sourceExpanded = false; selected = event }) {
                     Caption(event.category.label + if (event.read) "" else " · Новое")
                     Text(event.title, style = MaterialTheme.typography.titleMedium)
                     Text(event.detail)
                     Caption(Instant.ofEpochMilli(event.detected).atZone(state.zoneId()).format(DateTimeFormatter.ofPattern("dd.MM.yyyy · HH:mm")))
                 }
                 Row {
+                    TextButton({ change(event.id) { it.copy(favorite = !it.favorite) } }) { Text(if (event.favorite) "★" else "☆") }
                     TextButton({ change(event.id) { it.copy(pinned = !it.pinned) } }) { Text(if (event.pinned) "Открепить" else "Закрепить") }
                     TextButton({ change(event.id) { it.copy(archived = !it.archived) } }) { Text(if (event.archived) "Вернуть" else "Архив") }
                     TextButton({ scope.launch { context.dnevnik.editData(owner) { it.copy(events = it.events.filterNot { item -> item.id == event.id }) } } }) { Text("Удалить") }
@@ -166,12 +172,40 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
         confirmButton = { TextButton({ scope.launch { context.dnevnik.editData(owner) { it.copy(events = emptyList()) } }; clear = false }) { Text("Очистить") } },
         dismissButton = { TextButton({ clear = false }) { Text("Отмена") } })
     selected?.let { event -> AlertDialog(onDismissRequest = { selected = null }, title = { Text(event.title) },
-        text = { Column { Text(event.detail); event.before?.let { Caption("Было · $it") }; event.after?.let { Caption("Стало · $it") } } },
+        text = {
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(event.detail)
+                event.before?.let { Caption("Было · $it") }
+                event.after?.let { Caption("Стало · $it") }
+                if (event.category == EventCategory.GRADES) {
+                    val mark = (state.data.grades + state.data.analytics.values.flatMap { it.marks.orEmpty() + it.final.orEmpty() }).firstOrNull { it.id == event.objectId }
+                    if (mark != null) EekrButton("Открыть оценку") { sourceGrade = mark; selected = null }
+                }
+                if (event.category == EventCategory.SCHEDULE) state.data.lessons.firstOrNull { it.id == event.objectId }?.let { lesson ->
+                    EekrButton(if (sourceExpanded) "Скрыть занятие" else "Открыть занятие") { sourceExpanded = !sourceExpanded }
+                    if (sourceExpanded) {
+                        Text(lesson.name); Caption(lesson.date + " · №" + lesson.number); Text(lesson.details)
+                        lesson.topic?.let { Text(it) }
+                    }
+                }
+                if (event.category == EventCategory.HOMEWORK) state.data.tasks.firstOrNull { it.id == event.objectId }?.let { task ->
+                    EekrButton(if (sourceExpanded) "Скрыть задание" else "Открыть задание") { sourceExpanded = !sourceExpanded }
+                    if (sourceExpanded) {
+                        Text(task.subject); Text(task.text); Caption("Срок · " + task.date)
+                        EekrToggle("Выполнено (локально)", task.id in state.data.done) { done ->
+                            scope.launch { context.dnevnik.editData(owner) { it.copy(done = if (done) it.done + task.id else it.done - task.id) } }
+                        }
+                        task.attachments.forEach { Caption(it.name) }
+                    }
+                }
+            }
+        },
         confirmButton = { TextButton({
             selected = null
             navigate(when (event.category) { EventCategory.GRADES -> "grades"; EventCategory.SCHEDULE -> "schedule"; EventCategory.HOMEWORK -> "homework"; else -> "settings" })
         }) { Text("Открыть раздел") } },
         dismissButton = { TextButton({ selected = null }) { Text("Закрыть") } }) }
+    sourceGrade?.let { GradeDetailsDialog(state, it) { sourceGrade = null } }
 }
 
 @Composable

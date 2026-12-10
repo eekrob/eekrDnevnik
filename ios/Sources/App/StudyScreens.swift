@@ -396,6 +396,11 @@ struct SettingsScreen: View {
                     return true
                 }
             }
+            let densities = [("system","Как в интерфейсе"), ("compact","Компактный"), ("standard","Стандартный"), ("expanded","Расширенный")]
+            EekrMenu("Плотность главной", value: densities.first { $0.0 == (store.prefs.dashboardDensity ?? "system") }?.1 ?? "Стандартный") {
+                ForEach(densities.indices, id: \.self) { i in Button(densities[i].1) { store.configure { $0.dashboardDensity = densities[i].0 } } }
+            }
+            Button("Предпросмотр на главной") { store.route = "home" }.buttonStyle(EekrButtonStyle())
             Button("Стандартное расположение") { store.configure { $0.dashboard = standardDashboard } }.buttonStyle(EekrButtonStyle())
         }
     }

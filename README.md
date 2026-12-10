@@ -17,8 +17,14 @@
 
 [API](docs/API.md) · [Архитектура](docs/ARCHITECTURE.md) · [Подпись и CI](docs/BUILD.md) · [Статус функций](docs/STATUS.md) · [Дорожная карта](docs/ROADMAP.md)
 
-## Демо на iPhone (исторические скриншоты до 0.2.0)
+## Демо 0.2.0
+
+Настоящие снимки с проверенной промежуточной ревизии `db7a889` (демонстрационные данные, до последних адаптивных правок). [iOS](https://github.com/eekrob/eekrDnevnik/actions/runs/48579151060) · [Android](https://github.com/eekrob/eekrDnevnik/actions/runs/48579151105).
 
 | Главная и таймер | Расписание и отмена первой пары |
 | --- | --- |
-| ![Главная на симуляторе iPhone](docs/screenshots/ios-dashboard.webp) | ![Расписание на симуляторе iPhone](docs/screenshots/ios-schedule.webp) |
+| ![Главная на симуляторе iPhone](docs/screenshots/ios-dashboard-020.webp) | ![Расписание на симуляторе iPhone](docs/screenshots/ios-schedule-020.webp) |
+
+| Android — компактный экран | Android — горизонтальный режим |
+| --- | --- |
+| ![Демо Android](docs/screenshots/android-dashboard-020.webp) | ![Горизонтальное расписание Android](docs/screenshots/android-schedule-020.webp) |
