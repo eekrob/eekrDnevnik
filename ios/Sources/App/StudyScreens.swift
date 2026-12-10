@@ -1,4 +1,3 @@
-import ActivityKit
 import AppIntents
 import Charts
 import SwiftUI
@@ -190,7 +189,6 @@ struct SettingsScreen: View {
     @State private var order = false
     @State private var importing = false
     @State private var settingsInput = ""
-    @State private var profiles = false
     @State private var showSiriTip = true
     @State private var updates = false
     @State private var whatsNew = false
@@ -224,7 +222,6 @@ struct SettingsScreen: View {
                 }.navigationTitle("Импорт").toolbar { Button("Закрыть") { importing = false } }
             }
         }
-        .sheet(isPresented: $profiles) { WidgetProfilesScreen(store: store) }
         .sheet(isPresented: $updates) { ReleaseScreen() }
         .sheet(isPresented: $whatsNew) { WhatsNewScreen() }
     }
@@ -338,20 +335,12 @@ struct SettingsScreen: View {
                     }
                 }))
             }
-            if !store.prefs.biometric {
-                Button("Запустить eekr Live") {
-                    do { try LiveController.start(store.data, store.prefs.clock); message = "" }
-                    catch { message = error.localizedDescription }
-                }.buttonStyle(EekrButtonStyle())
-            }
-            Button("Остановить eekr Live") { Task { await LiveController.stop() } }.buttonStyle(EekrButtonStyle())
+
         }
     }
     private var links: some View {
         EekrCard {
             Text("Система").font(EekrType.brand(14))
-            Button("Профили виджетов") { profiles = true }.buttonStyle(EekrButtonStyle())
-            EekrCaption("Добавь eekrDnevnik в редакторе экрана «Домой». В настройках виджета можно выбрать отдельный профиль.")
             SiriTipView(intent: ReadStudyIntent(.next), isVisible: $showSiriTip)
                 .siriTipViewStyle(.automatic)
             ShortcutsLink()
@@ -360,7 +349,6 @@ struct SettingsScreen: View {
             Button("Диагностика") { diagnostics.toggle() }.buttonStyle(EekrButtonStyle())
             if diagnostics {
                 Text("API v2 · Кэш \(store.cacheSize / 1024) КБ").font(EekrType.mono())
-                EekrCaption("Live Activities · \(Activity<StudyActivity>.activities.count) · App Group \(WidgetSnapshot.url == nil ? "недоступна" : "доступна")")
                 ForEach(Array(store.diagnostics.suffix(12).enumerated()), id: \.offset) { _, entry in
                     EekrCaption("\(entry.method) · \(entry.status) · \(entry.durationMs) мс")
                 }

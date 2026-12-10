@@ -112,7 +112,7 @@ jobs:
             ios='Подписанный IPA устанавливается на устройства, разрешённые профилем Apple.'
           else
             ios_package=out/ios-release/eekrDnevnik-unsigned.ipa
-            ios='IPA требует подписи для приложения и виджета перед установкой.'
+            ios='IPA не подписан: нужна самостоятельная подпись основного приложения или совместимый LiveContainer.'
             prerelease=true
           fi
           if [[ -s out/android-release/eekrDnevnik.apk ]]; then
@@ -131,4 +131,4 @@ jobs:
           awk -v heading="## $EEKR_TAG" '$0 == heading { section = 1; next } section && /^## / { exit } section' CHANGELOG.md > out/release-notes.md
           printf '\n## Установка\n\n- Android. %s\n- iOS. %s\n\n[Установка и вход](https://github.com/eekrob/eekrDnevnik/blob/%s/docs/INSTALL.md)\n' "$android" "$ios" "$source_ref" >> out/release-notes.md
           gh release create "$EEKR_TAG" "$android_package" "$ios_package" --target "$source_ref" \
-            --title "eekrDnevnik $EEKR_TAG" --notes-file out/release-notes.md "${flags[@]}"
+            --title "eekrDnevnik $EEKR_TAG — Academic & Liquid Glass Update" --notes-file out/release-notes.md "${flags[@]}"

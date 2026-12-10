@@ -24,7 +24,6 @@ import UIKit
                     if phase == .active {
                         Task {
                             await store.refresh()
-                            await LiveController.update(store.data, store.prefs.clock)
                         }
                     }
                     if phase == .background { BackgroundSync.plan() }
@@ -254,7 +253,7 @@ struct WelcomeScreen: View {
             EekrCard(glass: true) {
                 Text("Твой учебный день").font(EekrType.brand(21))
                 Text("Расписание, отмены, оценки и задания. Неофициальный клиент Дневник.ру.")
-                Text("Виджеты и команды Siri работают с локальными данными. Часовой пояс и уведомления можно настроить после входа.")
+                Text("Команды Siri работают с локальными данными. Часовой пояс и уведомления можно настроить после входа.")
             }
             ConnectCard(store: store)
             ForEach(store.accounts) { account in

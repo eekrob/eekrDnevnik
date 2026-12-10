@@ -9,7 +9,7 @@ on:
       version:
         type: string
         required: false
-        default: '0.1.6'
+        default: '0.2.0'
       source_ref:
         type: string
         required: false
@@ -22,7 +22,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     env:
-      EEKR_VERSION: ${{ inputs.version || '0.1.6' }}
+      EEKR_VERSION: ${{ inputs.version || '0.2.0' }}
       EEKR_VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +44,7 @@ jobs:
       - name: Test work with cached data and API fixtures
         working-directory: ios
         run: swift test
-      - name: Build simulator app and extension
+      - name: Build simulator app
         working-directory: ios
         run: |
           set -o pipefail
@@ -58,9 +58,7 @@ jobs:
           IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
-          IOS_WIDGET_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
           IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'release-testing' }}
-          IOS_APP_GROUP: ${{ vars.IOS_APP_GROUP || 'group.com.eekrob.eekrdnevnik' }}
         run: bash scripts/ios-archive.sh
       - name: Upload iOS packages
         uses: actions/upload-artifact@v4

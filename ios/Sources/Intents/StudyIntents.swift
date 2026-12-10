@@ -159,23 +159,6 @@ struct OpenStudyIntent: AppIntent {
         return .result(value: "{\"section\":\"\(section.rawValue)\"}")
     }
 }
-struct StartStudyLiveIntent: AppIntent {
-    static let title: LocalizedStringResource = "Запустить eekr Live"
-    static let openAppWhenRun = true
-    @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        let store = DnevnikStore.shared
-        guard !store.prefs.biometric else { return .result(value: "{\"ok\":false}") }
-        try LiveController.start(store.data, store.prefs.clock)
-        return .result(value: "{\"ok\":true}")
-    }
-}
-struct StopStudyLiveIntent: AppIntent {
-    static let title: LocalizedStringResource = "Остановить eekr Live"
-    @MainActor func perform() async throws -> some IntentResult & ReturnsValue<String> {
-        await LiveController.stop()
-        return .result(value: "{\"ok\":true}")
-    }
-}
 struct StudyShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: ReadStudyIntent(.current), phrases: ["Текущая пара в \(.applicationName)"],

@@ -9,7 +9,7 @@ on:
       version:
         type: string
         required: false
-        default: '0.1.6'
+        default: '0.2.0'
       version_code:
         type: string
         required: false
@@ -28,7 +28,7 @@ jobs:
       run:
         shell: bash
     env:
-      EEKR_VERSION: ${{ inputs.version || '0.1.6' }}
+      EEKR_VERSION: ${{ inputs.version || '0.2.0' }}
       EEKR_VERSION_CODE: ${{ inputs.version_code || github.run_number }}
     steps:
       - uses: actions/checkout@v4

@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import WidgetKit
 
 private struct BellCache: Codable { let fetched: Int64; let data: Data }
 
@@ -49,11 +48,8 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         offline = false
         diagnostics = []
         status = ""
-        WidgetSnapshot.remove()
         StudyNotifications.clear()
-        Task { await LiveController.stop() }
         setMode(id)
-        publish()
     }
 
     private func setMode(_ id: String) {
@@ -219,11 +215,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 updated.lastSync = now
                 try database.put(updated, key: "snapshot-" + selected.cacheKey, owner: selected.id)
                 data = updated
-                publish()
                 await StudyNotifications.plan(updated, prefs)
                 await StudyNotifications.changes(changes.count, addedGrades, addedTasks, prefs)
                 guard generation == id else { return }
-                await LiveController.update(updated, prefs.clock)
             }
             if let failure = errors.first(where: { $0.status == 401 }) ?? errors.first { await report(failure, generation: id) }
             else {
@@ -324,11 +318,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 try database?.put(next, key: "snapshot-" + key, owner: account?.id ?? key)
             }
             data = next
-            publish()
             let settings = prefs
             Task {
                 await StudyNotifications.plan(next, settings)
-                if !settings.biometric { await LiveController.update(next, settings.clock) }
             }
         } catch { status = "Не удалось сохранить изменение" }
     }
@@ -339,19 +331,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         do {
             try database?.put(next, key: "preferences", owner: "system")
             prefs = next
-            publish()
             let snapshot = data
-            if next.biometric { Task { await LiveController.stop() } }
             Task { await StudyNotifications.plan(snapshot, next) }
         } catch { status = "Не удалось сохранить настройки" }
-    }
-
-    private func publish() {
-        do {
-            if linked { try WidgetSnapshot(data: data, prefs: prefs, linked: true, demo: demo).save() }
-            else { WidgetSnapshot.remove() }
-        } catch { WidgetSnapshot.remove() }
-        WidgetCenter.shared.reloadAllTimelines()
     }
 
     func importSettings(_ text: String) -> Bool {
