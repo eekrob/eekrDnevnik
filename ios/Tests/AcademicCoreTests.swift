@@ -1,0 +1,54 @@
+import Foundation
+import XCTest
+@testable import DnevnikCore
+
+final class AcademicCoreTests: XCTestCase {
+    private struct Fixture: Decodable {
+        let from: String
+        let to: String
+        let before: [Grade]
+        let after: [Grade]
+    }
+    private func fixture() throws -> Fixture {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: root.appendingPathComponent("shared/fixtures/academic-events.json")))
+    }
+    func testFirstLoadPartialAndComparableComplete() throws {
+        let f = try fixture()
+        let first = EventEngine.grades([], f.after, baseline: SectionSync(), at: 2000, from: f.from, to: f.to)
+        XCTAssertTrue(first.isEmpty)
+        let baseline = SectionSync(attempted: 1000, succeeded: 1000, status: 200, from: f.from, to: f.to)
+        let partial = EventEngine.grades(f.before, f.after, baseline: baseline, at: 2000, from: f.from, to: f.to)
+        XCTAssertEqual(partial.map(\.title), ["Оценка изменена", "Новая оценка"])
+        XCTAssertEqual(partial.first?.before, "3")
+        XCTAssertEqual(partial.last?.after, "4/5")
+        XCTAssertEqual(EventEngine.grades(f.before, f.after, baseline: baseline, at: 2000, from: f.from, to: f.to, complete: true).count, 3)
+        XCTAssertEqual(mergeGrades(f.before, f.after).count, 3)
+        XCTAssertTrue(EventEngine.grades(mergeGrades(f.before, f.after), f.after, baseline: baseline, at: 3000, from: f.from, to: f.to).isEmpty)
+    }
+    func testIndependentSyncAndMigration() throws {
+        var data = Snapshot()
+        data.record(.grades, at: 1000, status: 200)
+        data.record(.homework, at: 2000, status: 503)
+        data.record(.grades, at: 3000, status: 429)
+        XCTAssertEqual(data.section(.grades).succeeded, 1000)
+        XCTAssertEqual(data.section(.grades).status, 429)
+        XCTAssertEqual(data.section(.homework).succeeded, 0)
+        XCTAssertEqual(data.section(.schedule).attempted, 0)
+        let old = try JSONEncoder().encode(Snapshot())
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: old) as? [String: Any])
+        legacy.removeValue(forKey: "syncSections")
+        legacy.removeValue(forKey: "events")
+        XCTAssertEqual(try JSONDecoder().decode(Snapshot.self, from: JSONSerialization.data(withJSONObject: legacy)).section(.grades).succeeded, 0)
+    }
+    func testMidnightAndEventDedup() throws {
+        let clock = StudyClock(zone: TimeZone(identifier: "Asia/Omsk")!)
+        let lesson = Lesson(id: "1", date: "2026-09-07", number: 1, name: "Практикум", start: "23:30", end: "00:30")
+        XCTAssertEqual(dayState([lesson], try XCTUnwrap(clock.at("2026-09-08", "00:05")), clock).current?.id, "1")
+        var data = Snapshot()
+        let event = AcademicEvent(id: "x", category: .grades, objectId: "1", title: "Новая оценка", detail: "5", detected: 1000)
+        data.appendEvents([event, event], at: 1000, retention: 90)
+        XCTAssertEqual(data.events?.count, 1)
+        XCTAssertEqual(gradeColorHex("4/5"), defaultGradeColors["other"])
+    }
+}

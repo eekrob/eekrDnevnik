@@ -30,8 +30,8 @@ import UIKit
                 }
         }
         .backgroundTask(.appRefresh(BackgroundSync.identifier)) {
-            BackgroundSync.plan()
-            await store.refresh()
+            await BackgroundSync.plan()
+            await store.refresh(background: true)
         }
     }
 }
@@ -66,6 +66,7 @@ struct RootScreen: View {
     @State private var unlocked = false
     @State private var asking = false
     @State private var searching = false
+    @State private var showEvents = false
 
     private var scheme: ColorScheme? {
         guard store.prefs.theme != "System" else { return nil }
@@ -97,6 +98,10 @@ struct RootScreen: View {
                             Spacer(minLength: 6)
                             Button { searching = true } label: { Image(systemName: "magnifyingglass") }
                                 .buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Поиск")
+                            Button { showEvents = true } label: {
+                                let unread = (store.data.events ?? []).filter { !$0.read && !$0.archived }.count
+                                Label(unread > 0 ? String(unread) : "", systemImage: "bell").labelStyle(.titleAndIcon)
+                            }.buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Учебные события")
                             if store.demo || store.manual {
                                 EekrCaption(store.demo ? "Демонстрация" : "Ручной режим", tone: palette.accent)
                             } else {
@@ -139,6 +144,7 @@ struct RootScreen: View {
         .tint(palette.accent)
         .preferredColorScheme(scheme)
         .sheet(isPresented: $searching) { GlobalSearchScreen(store: store) }
+        .sheet(isPresented: $showEvents) { EventsScreen(store: store) }
         .onChange(of: phase) { _, value in if value == .background { unlocked = false } }
     }
 
@@ -308,6 +314,7 @@ struct ConnectCard: View {
 struct Dashboard: View {
     @ObservedObject var store: DnevnikStore
     @Environment(\.eekr) private var palette
+    @State private var showEvents = false
     var body: some View {
         let snapshot = store.data
         let clock = store.prefs.clock
@@ -340,12 +347,13 @@ struct Dashboard: View {
                             Button("История изменений") { store.route = "changes" }.buttonStyle(EekrButtonStyle())
                         }
                     }
-                case "grades":
-                    if !snapshot.grades.isEmpty {
-                        EekrCard {
-                            Text("Последние оценки").font(EekrType.brand(14))
-                            if let score = average(snapshot.grades) { EekrCaption("Средний балл · \(formattedAverage(score))", tone: palette.accent) }
-                            ForEach(Array(snapshot.grades.prefix(3))) { EekrCaption("\($0.subject) · \($0.value)") }
+                case "grades": GradeCarousel(store: store)
+                case "events": EventPreview(store: store) { showEvents = true }
+                case "sync":
+                    EekrCard {
+                        Text("Синхронизация").font(EekrType.brand(14))
+                        ForEach(SyncSection.allCases, id: \.self) { section in
+                            EekrCaption(section.label + " · " + (snapshot.section(section).status.map { String($0) } ?? "—"))
                         }
                     }
                 case "homework":
@@ -362,7 +370,7 @@ struct Dashboard: View {
                 snapshot.lastSync == 0 ? "Синхронизация ещё не выполнена" :
                 (store.offline ? "Кэш · " : "Обновлено · ") + Date(timeIntervalSince1970: Double(snapshot.lastSync) / 1000)
                 .formatted(.dateTime.day().month().hour().minute().locale(Locale(identifier: "ru_RU")).timeZoneFor(clock.zone)))
-        }
+        }.sheet(isPresented: $showEvents) { EventsScreen(store: store) }
     }
     private func live(_ data: Snapshot, _ clock: StudyClock) -> some View {
         TimelineView(.periodic(from: Date(), by: 1)) { timeline in

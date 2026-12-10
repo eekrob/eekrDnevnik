@@ -1,6 +1,9 @@
 package com.eekrob.eekrdnevnik
 
 import android.Manifest
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import android.app.DatePickerDialog
 import android.content.Intent
 import android.net.Uri
@@ -100,7 +103,8 @@ class MainActivity : FragmentActivity() {
         val data = intent?.data ?: return
         if (data.scheme != "eekrdnevnik") return
         if (data.host == "open") {
-            route.value = data.lastPathSegment?.takeIf { id -> destinations.any { it.id == id } || id == "changes" } ?: "home"
+            route.value = if (data.pathSegments.firstOrNull() == "events") "events" + (data.pathSegments.getOrNull(1)?.let { "/$it" } ?: "")
+                else data.lastPathSegment?.takeIf { id -> destinations.any { it.id == id } || id == "changes" } ?: "home"
         } else if (data.host == "oauth" && data.path == "/callback") {
             setIntent(Intent(this, MainActivity::class.java))
             val expected = oauth.getString("state", null)
@@ -204,12 +208,19 @@ class MainActivity : FragmentActivity() {
 
     @Composable private fun Shell(state: AppState, page: String) {
         val p = Eekr.current
-        val navigationLabelSize = if (LocalConfiguration.current.screenWidthDp < 360) 9.sp else 10.sp
+        val backdrop = rememberLayerBackdrop()
+        val level = currentGlassLevel(state.prefs)
+        val holder = rememberSaveableStateHolder()
         var searching by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = p.inset.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("eekrDnevnik", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "Поиск", tint = p.accent) }
+                IconButton(onClick = { route.value = "events" }) {
+                    BadgedBox(badge = { val unread = state.data.events.count { !it.read && !it.archived }; if (unread > 0) Badge { Text(unread.coerceAtMost(99).toString()) } }) {
+                        Icon(Icons.Outlined.Notifications, "Учебные события", tint = p.accent)
+                    }
+                }
                 if (state.demo || state.manual) Caption(if (state.demo) "Демонстрация" else "Ручной режим", p.accent)
                 else IconButton(onClick = { lifecycleScope.launch { dnevnik.refresh(force = true) } }, enabled = !state.busy) {
                     Icon(Icons.Outlined.Refresh, "Обновить", tint = p.accent)
@@ -218,33 +229,29 @@ class MainActivity : FragmentActivity() {
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.accent)
             if (state.status.isNotBlank()) Text(state.status, Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
                 color = if (state.offline) p.warning else p.error, style = MaterialTheme.typography.bodySmall)
-            Box(Modifier.weight(1f)) {
-                when (page) {
-                    "schedule" -> ScheduleScreen(state)
-                    "grades" -> GradesScreen(state)
-                    "homework" -> HomeworkScreen(state)
-                    "settings" -> SettingsScreen(state)
-                    "changes" -> ChangesScreen(state.data.changes)
-                    else -> Dashboard(state)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val captured = if (level == GlassLevel.REFRACTION || level == GlassLevel.BLUR) Modifier.layerBackdrop(backdrop) else Modifier
+                Box(Modifier.fillMaxSize().then(captured).background(p.background)) {
+                    CompositionLocalProvider(LocalNavSpace provides 84.dp) {
+                        holder.SaveableStateProvider(if (page.startsWith("events")) "events" else page) {
+                            when (page) {
+                                "schedule" -> ScheduleScreen(state)
+                                "grades" -> GradesScreen(state)
+                                "homework" -> HomeworkScreen(state)
+                                "settings" -> SettingsScreen(state)
+                                "changes" -> ChangesScreen(state.data.changes)
+                                else -> if (page.startsWith("events")) EventCenter(state, page.substringAfter("/", "").ifBlank { null }) { route.value = it } else Dashboard(state)
+                            }
+                        }
+                    }
                 }
-            }
-            ShortNavigationBar(containerColor = p.surface, contentColor = p.text,
-                windowInsets = WindowInsets(0, 0, 0, 0)) {
-                destinations.forEach { tab ->
-                    ShortNavigationBarItem(
-                        selected = tab.id == page || (page == "changes" && tab.id == "home"),
-                        onClick = {
-                            if (state.prefs.haptics) window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                            route.value = tab.id
-                        },
-                        icon = { Icon(tab.icon, contentDescription = null, modifier = Modifier.size(23.dp)) },
-                        label = { Text(tab.title, fontSize = navigationLabelSize, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        colors = ShortNavigationBarItemDefaults.colors(selectedIconColor = p.accent, selectedTextColor = p.text,
-                            selectedIndicatorColor = p.raised, unselectedIconColor = p.muted, unselectedTextColor = p.muted)
-                    )
-                }
+                GlassNavBar(state.prefs, page, backdrop, level, { id ->
+                    if (state.prefs.haptics) window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    route.value = id
+                }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 6.dp))
             }
         }
+
         if (searching) GlobalSearchDialog(state, { route.value = it; searching = false }, { searching = false })
     }
 
@@ -311,11 +318,13 @@ class MainActivity : FragmentActivity() {
                             EekrButton("История изменений") { route.value = "changes" }
                         }
                     }
-                    "grades" -> item {
-                        if (data.grades.isNotEmpty()) EekrCard {
-                            Text("Последние оценки", style = MaterialTheme.typography.titleMedium)
-                            average(data.grades)?.let { Caption("Средний балл · ${formatAverage(it)}", Eekr.current.accent) }
-                            data.grades.take(3).forEach { Caption("${it.subject} · ${it.value}") }
+                    "grades" -> item { GradeCarousel(state) }
+                    "events" -> item { EventPreview(state) { route.value = "events" } }
+                    "sync" -> item {
+                        EekrCard {
+                            Text("Синхронизация", style = MaterialTheme.typography.titleMedium)
+                            SyncSection.entries.forEach { section -> Caption("${section.label} · ${data.section(section).status ?: "—"}") }
+                            EekrButton("Настройки синхронизации") { route.value = "settings" }
                         }
                     }
                     "homework" -> item {
@@ -341,9 +350,9 @@ class MainActivity : FragmentActivity() {
     @Composable private fun ScheduleScreen(state: AppState) {
         val now = LocalDate.now(state.zoneId())
         var date by remember { mutableStateOf(now) }
-        var scope by remember { mutableStateOf("Сегодня") }
-        var query by remember { mutableStateOf("") }
-        var filter by remember { mutableStateOf("Все") }
+        var scope by rememberSaveable { mutableStateOf("Сегодня") }
+        var query by rememberSaveable { mutableStateOf("") }
+        var filter by rememberSaveable { mutableStateOf("Все") }
         var selected by remember { mutableStateOf<Lesson?>(null) }
         var options by remember { mutableStateOf(false) }
         var newLesson by remember { mutableStateOf(false) }
@@ -545,6 +554,7 @@ class MainActivity : FragmentActivity() {
                             val group = account.groups.firstOrNull { it.schoolId == school.id }?.id ?: account.groupId
                             lifecycleScope.launch { dnevnik.select(group, school.id); dnevnik.refresh(force = true) }
                         }
+                        EekrButton("Повторная авторизация") { linking = !linking }
                         EekrButton("Удалить аккаунт с устройства") { signOut = true }
                     }
                     state.accounts.filterNot { it.id == state.account?.id }.forEach { a ->
@@ -559,7 +569,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
-            if (state.account == null && linking) item { ConnectCard(state) }
+            if (linking) item { ConnectCard(state) }
             item {
                 EekrCard {
                     Text("Оформление и время", style = MaterialTheme.typography.titleMedium)
@@ -597,6 +607,9 @@ class MainActivity : FragmentActivity() {
                     if (order) DashboardOrder(prefs) { list -> change { it.copy(dashboard = list) } }
                 }
             }
+            item { GlassSettings(prefs, ::change) }
+            item { AcademicSettings(prefs, ::change) { enableNotifications(); Notifications.notice(this@MainActivity, 991, "eekrDnevnik", "Проверка уведомлений", "settings") } }
+            item { SyncSettings(state, ::change) }
             item {
                 EekrCard {
                     Text("Уведомления и защита", style = MaterialTheme.typography.titleMedium)
@@ -665,9 +678,11 @@ val destinations = listOf(Destination("home", "Главная", Icons.Outlined.H
     Destination("grades", "Оценки", Icons.Outlined.BarChart), Destination("homework", "Задания", Icons.Outlined.Checklist),
     Destination("settings", "Настройки", Icons.Outlined.Settings))
 
+val LocalNavSpace = compositionLocalOf { 0.dp }
+
 @Composable fun Pages(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     val p = Eekr.current
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = p.inset.dp, vertical = p.spacing.dp),
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = p.inset.dp, end = p.inset.dp, top = p.spacing.dp, bottom = p.spacing.dp + LocalNavSpace.current),
         verticalArrangement = Arrangement.spacedBy(p.spacing.dp), content = content)
 }
 
@@ -703,7 +718,7 @@ val destinations = listOf(Destination("home", "Главная", Icons.Outlined.H
 internal fun formatAverage(value: Double) = "%.2f".format(Locale.forLanguageTag("ru"), value)
 
 @Composable fun DashboardOrder(prefs: Preferences, change: (List<String>) -> Unit) {
-    val keys = linkedMapOf("live" to "Текущее занятие", "schedule" to "Учебный день", "changes" to "Изменения", "grades" to "Оценки", "homework" to "Задания")
+    val keys = linkedMapOf("live" to "Текущее занятие", "schedule" to "Учебный день", "changes" to "Изменения", "grades" to "Оценки", "homework" to "Задания", "events" to "События", "sync" to "Синхронизация")
     (prefs.dashboard + keys.keys.filterNot(prefs.dashboard::contains)).forEach { key ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(key in prefs.dashboard, { active -> change(if (active) prefs.dashboard + key else prefs.dashboard - key) })

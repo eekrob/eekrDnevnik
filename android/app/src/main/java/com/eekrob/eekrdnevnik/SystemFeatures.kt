@@ -95,6 +95,15 @@ object Notifications {
         try { NotificationManagerCompat.from(context).notify(id, notification) } catch (_: SecurityException) {}
     }
 
+    fun events(context: Context, events: List<AcademicEvent>, prefs: Preferences) {
+        if (!prefs.notifications || prefs.quiet) return
+        events.filter { it.category in prefs.enabledEvents }.forEach { event ->
+            notice(context, event.id.hashCode(), event.title,
+                if (prefs.hideEventDetails || prefs.biometric) "Открой eekrDnevnik для подробностей" else event.detail,
+                "events/" + Uri.encode(event.id))
+        }
+    }
+
     fun startLive(context: Context, state: AppState, homework: Boolean = false) {
         if (state.prefs.biometric) return
         val current = dayState(state.data.lessons, Instant.now(), state.zoneId())
@@ -203,7 +212,7 @@ class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         val store = applicationContext.dnevnik
         store.state.first { it.ready }
-        store.refresh(force = inputData.getBoolean("force", false))
+        store.refresh(force = inputData.getBoolean("force", false), background = true)
         DnevnikWidget().updateAllSafely(applicationContext)
         return Result.success()
     }
@@ -225,11 +234,11 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
         val kind = inputData.getString("kind")
         if (kind == "homework") {
             state.data.tasks.firstOrNull { it.id == id && it.id !in state.data.done }?.let {
-                Notifications.notice(applicationContext, "due-$id".hashCode(), "Срок задания", it.subject, "homework", state.prefs.quiet)
+                Notifications.notice(applicationContext, "due-$id".hashCode(), "Срок задания", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.subject, "homework", state.prefs.quiet)
             }
         } else if (kind == "personal") {
             state.data.study.reminders.firstOrNull { it.id == id && it.deadline == at }?.let {
-                Notifications.notice(applicationContext, "personal-$id".hashCode(), "Учебное напоминание", it.title, "homework", state.prefs.quiet)
+                Notifications.notice(applicationContext, "personal-$id".hashCode(), "Учебное напоминание", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.title, "homework", state.prefs.quiet)
             }
         } else if (kind == "timer") {
             if (state.data.study.timerEnd == at) Notifications.notice(applicationContext, "homework-timer".hashCode(),
@@ -240,8 +249,15 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
             val desired = if (kind == "start") lesson.startAt(zone) else lesson.endAt(zone)
             if (desired != null && desired.minusSeconds(state.prefs.leadMinutes * 60L).toEpochMilli() == at && desired.isAfter(Instant.now()))
                 Notifications.notice(applicationContext, "$kind-$id".hashCode(),
-                    if (kind == "start") "Скоро начало занятия" else "Скоро конец занятия", lesson.name, "schedule", state.prefs.quiet)
+                    if (kind == "start") "Скоро начало занятия" else "Скоро конец занятия", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else lesson.name, "schedule", state.prefs.quiet)
         }
         return Result.success()
+    }
+}
+
+object NetworkStatus {
+    fun wifi(context: Context): Boolean {
+        val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
+        return manager.getNetworkCapabilities(manager.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
     }
 }

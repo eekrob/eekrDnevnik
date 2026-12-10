@@ -1,9 +1,9 @@
 plugins {
     id("com.android.application") version "8.10.1"
-    id("org.jetbrains.kotlin.android") version "2.1.21"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
-    id("org.jetbrains.kotlin.plugin.serialization") version "2.1.21"
-    id("com.google.devtools.ksp") version "2.1.21-2.0.2"
+    id("org.jetbrains.kotlin.android") version "2.2.21"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.2.21"
+    id("com.google.devtools.ksp") version "2.2.21-2.0.4"
 }
 
 val releaseKey = providers.environmentVariable("EEKR_ANDROID_KEYSTORE").orNull
@@ -46,8 +46,9 @@ android {
     lint { disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion") }
 }
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2025.05.01"))
+    implementation(platform("androidx.compose:compose-bom:2025.11.00"))
     implementation("androidx.compose.material3:material3:1.4.0")
+    implementation("io.github.kyant0:backdrop:1.0.0")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")

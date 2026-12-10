@@ -26,7 +26,12 @@ import kotlin.math.ceil
     val teacherIds: String? = null, val topic: String? = null
 ) {
     fun startAt(zone: ZoneId) = timeAt(start, zone)
-    fun endAt(zone: ZoneId) = timeAt(end, zone)
+    fun endAt(zone: ZoneId): Instant? {
+        val finish = timeAt(end, zone) ?: return null
+        return if (start.isNotBlank() && end < start) runCatching {
+            LocalDate.parse(date).plusDays(1).atTime(LocalTime.parse(end)).atZone(zone).toInstant()
+        }.getOrNull() else finish
+    }
     private fun timeAt(time: String, zone: ZoneId): Instant? =
         runCatching { LocalDate.parse(date).atTime(LocalTime.parse(time)).atZone(zone).toInstant() }.getOrNull()
     val details get() = listOf(listOf(start, end).filter(String::isNotBlank).joinToString("–"), room, teacher)
@@ -79,7 +84,8 @@ import kotlin.math.ceil
     val localTasks: List<Homework> = emptyList(), val lastSync: Long = 0, val optionalSync: Long = 0,
     val reportingPeriods: List<ReportingPeriod> = emptyList(), val analytics: Map<String, PeriodAnalytics> = emptyMap(),
     val scheduleAppearance: ScheduleAppearance = ScheduleAppearance(), val directory: List<String> = emptyList(),
-    val study: StudyWorkspace = StudyWorkspace()
+    val study: StudyWorkspace = StudyWorkspace(),
+    val syncSections: Map<String, SectionSync> = emptyMap(), val events: List<AcademicEvent> = emptyList()
 ) {
     val lessons get() = weeks.values.flatMap(Week::rows).sortedWith(lessonOrder)
     val tasks get() = (homework + localTasks).sortedBy(Homework::date)
@@ -102,7 +108,13 @@ import kotlin.math.ceil
     val notifications: Boolean = false, val leadMinutes: Int = 10, val quiet: Boolean = false,
     val biometric: Boolean = false, val accent: String = "", val opacity: Float = 1f,
     val compact: Boolean = false, val motion: Boolean = true, val haptics: Boolean = true,
-    val dashboard: List<String> = listOf("live", "schedule", "changes", "grades", "homework")
+    val dashboard: List<String> = listOf("live", "schedule", "changes", "grades", "homework", "events"),
+    val syncMode: String = "automatic", val gradeColors: Map<String, String> = emptyMap(),
+    val historyDays: Int = 90, val enabledEvents: List<EventCategory> = EventCategory.entries,
+    val hideEventDetails: Boolean = true, val carouselLimit: Int = 12,
+    val glassEnabled: Boolean = true, val glassProfile: String = "Automatic", val glassQuality: String = "automatic",
+    val glassBlur: Float = 8f, val glassRefraction: Float = 24f, val glassOpacity: Float = .5f,
+    val glassRadius: Float = 30f, val glassHighlights: Boolean = true, val glassMotion: Boolean = true, val glassNav: Boolean = true
 ) {
     fun zoneId(schoolOffsetSeconds: Int? = null): ZoneId =
         zone.takeIf(String::isNotBlank)?.let { runCatching { ZoneId.of(it) }.getOrNull() }
@@ -123,7 +135,7 @@ data class DayState(
 
 fun dayState(rows: List<Lesson>, now: Instant, zone: ZoneId): DayState {
     val date = now.atZone(zone).toLocalDate().toString()
-    val today = rows.filter { it.date == date }
+    val today = rows.filter { it.date == date || (it.date == LocalDate.parse(date).minusDays(1).toString() && it.endAt(zone)?.isAfter(now) == true) }
     val active = today.filterNot(Lesson::cancelled).sortedWith(lessonOrder)
     val starts = active.associateWith { it.startAt(zone) }
     val ends = active.associateWith { lesson ->
@@ -182,6 +194,7 @@ fun differences(before: List<Lesson>, after: List<Lesson>, at: Long): List<Chang
             if (lesson.name != previous.name) add("Замена предмета")
             if (lesson.room != previous.room) add("Кабинет")
             if (lesson.teacher != previous.teacher || lesson.teacherIds != previous.teacherIds) add("Преподаватель")
+            if (lesson.topic != null && previous.topic != null && lesson.topic != previous.topic) add("Тема")
         }
         if (kinds.isEmpty()) null else Change(at, kinds, previous, lesson)
     } + before.filter { it.id !in current }.map { Change(at, listOf("Убрано из расписания"), it, null) }

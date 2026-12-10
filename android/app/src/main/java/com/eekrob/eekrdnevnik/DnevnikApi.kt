@@ -132,7 +132,7 @@ class DnevnikApi(
     private fun group(obj: JSONObject) = Group(obj.id(), obj.text("fullName", "name").ifBlank { "Учебная группа" },
         obj.identifier("schoolId_str", "schoolID", "schoolId", "school"))
 
-    data class Schedule(val week: Week, val homework: List<Homework>?, val bells: List<JSONObject>)
+    data class Schedule(val week: Week, val homework: List<Homework>?, val bells: List<JSONObject>, val bellStatus: Int? = null)
 
     suspend fun schedule(account: Account, start: LocalDate, token: String, cachedBells: List<JSONObject>? = null,
                          refreshBells: Boolean = false): Schedule {
@@ -179,18 +179,22 @@ class DnevnikApi(
             val row = normalizeLesson(lesson, day, cachedBells.orEmpty())
             !row.cancelled && (row.start.isBlank() || row.end.isBlank())
         }
+        var bellStatus: Int? = null
         val bells = if (needsBells || refreshBells && records.any { (lesson, day) ->
                 val row = normalizeLesson(lesson, day)
                 !row.cancelled && (row.start.isBlank() || row.end.isBlank())
             }) {
             try {
-                optional("Расписание звонков", "edu-groups/${account.groupId}/timetables", token)?.let { table ->
+                fetch("Расписание звонков", "edu-groups/${account.groupId}/timetables", token).let { table ->
                     parseRows("Расписание звонков", table, "Items", "items", "timetables").flatMap {
                         if (it.has("Items") || it.has("items")) it.array("Items").ifEmpty { it.array("items") } else listOf(it)
                     }
-                }.orEmpty().ifEmpty { cachedBells.orEmpty() }
+                }.let { items ->
+                    bellStatus = if (items.isEmpty()) 404 else 200
+                    items.ifEmpty { cachedBells.orEmpty() }
+                }
             } catch (e: ApiFailure) {
-                if (e.status !in listOf(0, 422, 429) && e.status !in 500..599) throw e
+                bellStatus = e.status
                 cachedBells.orEmpty()
             }
         } else cachedBells.orEmpty()
@@ -198,16 +202,17 @@ class DnevnikApi(
             .filter { it.date in start.toString()..end.toString() }.distinctBy(Lesson::id).sortedWith(lessonOrder)
         val home = days?.takeIf { it.isNotEmpty() && it.all { d -> d.optJSONArray("homeworks") != null } }
             ?.flatMap { day -> day.array("homeworks").map { normalizeHomework(it, day) } }
-        return Schedule(Week(if (days == null) "group" else "person", rows, System.currentTimeMillis()), home, bells)
+        return Schedule(Week(if (days == null) "group" else "person", rows, System.currentTimeMillis()), home, bells, bellStatus)
     }
 
     suspend fun grades(account: Account, date: LocalDate, lessons: List<Lesson>, token: String): List<Grade> {
-        if (account.person.isBlank()) return emptyList()
+        if (account.person.isBlank()) throw ApiFailure(404, "Оценки")
         return grades(account, date.minusDays(29).toString(), date.toString(), lessons, token)
     }
 
     private suspend fun grades(account: Account, start: String, date: String, lessons: List<Lesson>, token: String): List<Grade> {
         val raw = parseRows("Оценки", fetch("Оценки", "persons/${account.person}/edu-groups/${account.groupId}/marks/$start/${date}T23:59:59", token), "marks")
+        if (raw.any { it.text("value", "textValue").isBlank() }) throw ApiFailure(422, "Оценки")
         val known = lessons.associate { it.id to it.name }.toMutableMap()
         if (raw.any { it.optJSONObject("subject")?.text("name").isNullOrBlank() && it.identifier("lesson_str", "lesson") !in known }) {
             optionalRows("Предметы для оценок", "edu-groups/${account.groupId}/lessons/$start/${date}T23:59:59", token, "lessons")

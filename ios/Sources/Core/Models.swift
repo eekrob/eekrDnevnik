@@ -30,7 +30,9 @@ struct Lesson: Codable, Identifiable, Hashable, Sendable {
         return [time, room, teacher].filter { !$0.isEmpty }.joined(separator: " · ")
     }
     func startAt(_ clock: StudyClock) -> Date? { clock.at(date, start) }
-    func endAt(_ clock: StudyClock) -> Date? { clock.at(date, end) }
+    func endAt(_ clock: StudyClock) -> Date? {
+        clock.at(!start.isEmpty && !end.isEmpty && end < start ? clock.shift(date, 1) : date, end)
+    }
 }
 
 struct Grade: Codable, Identifiable, Sendable {
@@ -143,6 +145,8 @@ struct Snapshot: Codable, Sendable {
     var localTasks = [Homework]()
     var lastSync: Int64 = 0
     var optionalSync: Int64 = 0
+    var syncSections: [String: SectionSync]?
+    var events: [AcademicEvent]?
     var reportingPeriods: [ReportingPeriod]?
     var analytics: [String: PeriodAnalytics]?
     var scheduleAppearance: ScheduleAppearance?
@@ -181,7 +185,13 @@ struct Preferences: Codable, Sendable {
     var compact = false
     var motion = true
     var haptics = true
-    var dashboard = ["live", "schedule", "changes", "grades", "homework"]
+    var dashboard = ["live", "schedule", "changes", "grades", "homework", "events"]
+    var syncMode: SyncMode?
+    var gradeColors: [String: String]?
+    var historyDays: Int?
+    var enabledEvents: [EventCategory]?
+    var hideEventDetails: Bool?
+    var carouselLimit: Int?
     var clock: StudyClock { StudyClock(zone: TimeZone(identifier: zone) ?? .current) }
 }
 
@@ -241,7 +251,7 @@ struct DayState {
 }
 func dayState(_ rows: [Lesson], _ now: Date, _ clock: StudyClock) -> DayState {
     let date = clock.day(now)
-    let today = rows.filter { $0.date == date }
+    let today = rows.filter { $0.date == date || ($0.date == clock.shift(date, -1) && ($0.endAt(clock).map { $0 > now } ?? false)) }
     let active = today.filter { !$0.cancelled }.sorted(by: lessonOrder)
     let current = active.first { lesson in
         guard let start = lesson.startAt(clock), let end = lesson.endAt(clock) else { return false }
@@ -284,6 +294,7 @@ func differences(_ before: [Lesson], _ after: [Lesson], _ date: Int64) -> [Chang
         if previous.name != lesson.name { kinds.append("Замена предмета") }
         if previous.room != lesson.room { kinds.append("Кабинет") }
         if previous.teacher != lesson.teacher || previous.teacherIds != lesson.teacherIds { kinds.append("Преподаватель") }
+        if let topic = lesson.topic, let oldTopic = previous.topic, topic != oldTopic { kinds.append("Тема") }
         return kinds.isEmpty ? nil : Change(date: date, kinds: kinds, before: previous, after: lesson)
     }
     return changes + before.filter { !current.contains($0.id) }.map { Change(date: date, kinds: ["Убрано из расписания"], before: $0, after: nil) }

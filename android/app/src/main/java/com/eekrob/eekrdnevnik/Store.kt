@@ -239,8 +239,12 @@ class DnevnikStore(private val context: Context) {
         mutable.value = state.copy(account = next, accounts = state.accounts.map { if (it.id == next.id) next else it })
     }
 
-    suspend fun refresh(date: LocalDate? = null, force: Boolean = false, horizon: Int = 1) = lock.withLock {
+    suspend fun refresh(date: LocalDate? = null, force: Boolean = false, horizon: Int = 1, section: SyncSection? = null, background: Boolean = false) = lock.withLock {
         val beforeRefresh = mutable.value
+        val syncMode = beforeRefresh.prefs.syncMode
+        if (!force && date == null && (syncMode == "manual" || background && syncMode == "foreground")) return@withLock
+        if (!force && syncMode == "wifi" && !NetworkStatus.wifi(context)) return@withLock
+        val interval = if (syncMode == "economy") 3_600_000L else 1_200_000L
         val selected = beforeRefresh.account ?: return@withLock
         if (selected.groupId.isBlank()) return@withLock
         if (date == null) {
@@ -257,8 +261,10 @@ class DnevnikStore(private val context: Context) {
         val first = monday(selectedDate)
         val requested = (0..horizon.coerceIn(0, 4)).map { first.plusWeeks(it.toLong()) }
         val now = System.currentTimeMillis()
-        val weeks = requested.filter { force || now - (initial.data.weeks[it.toString()]?.fetched ?: 0) > 600_000 }
-        val extras = date == null && (force || now - initial.data.optionalSync > 1_200_000)
+        val weeks = requested.filter { (section == null || section == SyncSection.SCHEDULE || section == SyncSection.BELLS) && (force || now - (initial.data.weeks[it.toString()]?.fetched ?: 0) > (if (syncMode == "economy") 3_600_000L else 600_000L)) }
+        val fetchGrades = date == null && (section == null || section == SyncSection.GRADES) && (force || initial.data.section(SyncSection.GRADES).due(now, interval))
+        val fetchHomework = date == null && (section == null || section == SyncSection.HOMEWORK || section == SyncSection.ATTACHMENTS) && (force || initial.data.section(SyncSection.HOMEWORK).due(now, interval))
+        val extras = fetchGrades || fetchHomework
         if (weeks.isEmpty() && !extras) {
             if (zoneChanged) {
                 Notifications.plan(context, initial)
@@ -277,8 +283,8 @@ class DnevnikStore(private val context: Context) {
         val errors = mutableListOf<ApiFailure>()
         var observed = false
         var home: List<Homework>? = null
-        var gradeChanges = 0
-        var homeworkChanges = 0
+        val events = mutableListOf<AcademicEvent>()
+        var attempted = false
         val oldHistory = data.changes
         val addedChanges = mutableListOf<Change>()
         try {
@@ -287,7 +293,13 @@ class DnevnikStore(private val context: Context) {
             var refreshBells = force
             for (week in weeks) {
                 try {
-                    val reply = api.schedule(account, week, token, bells, refreshBells)
+                    attempted = true
+                    val reply = api.schedule(account, week, token, if (section == SyncSection.BELLS) null else bells, refreshBells)
+                    data = data.record(SyncSection.SCHEDULE, now, 200, week.toString(), week.plusDays(6).toString())
+                    reply.bellStatus?.let { status ->
+                        data = data.record(SyncSection.BELLS, now, status)
+                        if (status != 200) errors += ApiFailure(status, "Звонки")
+                    }
                     if (reply.bells.isNotEmpty()) {
                         refreshBells = false
                         if (reply.bells != bells) {
@@ -297,40 +309,52 @@ class DnevnikStore(private val context: Context) {
                     }
                     if (week == monday(today)) home = reply.homework
                     val before = data.weeks[week.toString()]?.takeIf { it.source == reply.week.source }
-                    if (before != null) addedChanges += differences(before.rows, reply.week.rows, now)
+                    if (before != null) addedChanges += differences(before.rows, reply.week.rows, now).filter { it.after != null }
                     val retained = (data.weeks + (week.toString() to reply.week)).entries
                         .sortedByDescending { it.value.fetched }.take(45).associate { it.toPair() }
                     data = data.copy(weeks = retained)
                     observed = true
                 } catch (e: ApiFailure) {
+                    data = data.record(SyncSection.SCHEDULE, now, e.status)
                     errors += e
                     if (e.status == 401 || e.status == 0 || e.status == 429) break
                 }
             }
             if (extras && errors.none { it.status in listOf(0, 401, 429) }) {
-                supervisorScope {
-                    val gradeJob = async { api.grades(account, today, data.lessons, token) }
-                    val homeworkJob = async { api.homework(account, today, token, home) }
+                if (fetchGrades) {
+                    attempted = true
                     try {
-                        val grades = gradeJob.await()
-                        if (data.optionalSync > 0) gradeChanges = grades.count { g -> data.grades.none { it.id == g.id && it.value == g.value } }
-                        data = data.copy(grades = grades)
+                        val grades = api.grades(account, today, data.lessons, token)
+                        val from = today.minusDays(29).toString()
+                        events += EventEngine.grades(data.grades, grades, data.section(SyncSection.GRADES), now, from, today.toString())
+                        data = data.copy(grades = mergeGrades(data.grades, grades)).record(SyncSection.GRADES, now, 200, from, today.toString())
                         observed = true
-                    } catch (e: ApiFailure) { errors += e }
-                    val found = try { homeworkJob.await() } catch (e: ApiFailure) {
-                        if (e.status !in listOf(403, 404) || home == null) errors += e
-                        home
-                    } ?: home
-                    if (found != null) {
-                        if (data.optionalSync > 0) homeworkChanges = found.count { h -> data.homework.none { it.id == h.id } }
-                        data = data.copy(homework = found)
-                        observed = true
+                    } catch (e: ApiFailure) {
+                        data = data.record(SyncSection.GRADES, now, e.status)
+                        errors += e
                     }
-                    if (observed) data = data.copy(optionalSync = now)
+                }
+                if (fetchHomework && errors.none { it.status in listOf(0, 401, 429) }) {
+                    attempted = true
+                    try {
+                        val found = api.homework(account, today, token, home)
+                        if (found != null) {
+                            events += EventEngine.homework(data.homework, found, data.section(SyncSection.HOMEWORK), now)
+                            data = data.copy(homework = mergeHomework(found, data.homework).orEmpty())
+                                .record(SyncSection.HOMEWORK, now, 200, today.toString(), today.plusDays(6).toString())
+                                .record(SyncSection.ATTACHMENTS, now, if (found.any(Homework::hasUnresolvedFiles)) 206 else 200)
+                            observed = true
+                        } else data = data.record(SyncSection.HOMEWORK, now, 404)
+                    } catch (e: ApiFailure) {
+                        data = data.record(SyncSection.HOMEWORK, now, e.status)
+                        errors += e
+                    }
                 }
             }
-            if (observed) {
-                data = data.copy(lastSync = now, changes = (addedChanges.asReversed() + oldHistory).take(200))
+            if (observed || attempted) {
+                events += EventEngine.schedule(addedChanges)
+                data = data.copy(lastSync = if (observed) now else data.lastSync,
+                    changes = (addedChanges.asReversed() + oldHistory).take(200)).appendEvents(events, now, initial.prefs.historyDays)
                 db.put(SnapshotRow(account.cacheKey, account.id, json.encodeToString(data)))
             }
             val failure = errors.firstOrNull { it.status == 401 } ?: errors.firstOrNull()
@@ -339,11 +363,7 @@ class DnevnikStore(private val context: Context) {
             if (observed || zoneChanged) {
                 val state = mutable.value
                 Notifications.plan(context, state)
-                if (state.prefs.notifications && !state.prefs.quiet) {
-                    if (addedChanges.isNotEmpty()) Notifications.notice(context, 302, "Расписание изменилось", "Изменений: ${addedChanges.size}", "changes")
-                    if (gradeChanges > 0) Notifications.notice(context, 303, "Новые оценки", "Записей: $gradeChanges", "grades")
-                    if (homeworkChanges > 0) Notifications.notice(context, 304, "Новые задания", "Записей: $homeworkChanges", "homework")
-                }
+                Notifications.events(context, events, state.prefs)
                 DnevnikWidget().updateAllSafely(context)
                 Notifications.updateLive(context, mutable.value)
             }
@@ -367,6 +387,27 @@ class DnevnikStore(private val context: Context) {
         else if (current.zoneId() != newState.zoneId()) Notifications.updateLive(context, newState)
         Notifications.plan(context, newState)
         DnevnikWidget().updateAllSafely(context)
+    }
+
+    suspend fun refreshSection(section: SyncSection) {
+        if (section in listOf(SyncSection.SCHEDULE, SyncSection.BELLS, SyncSection.GRADES, SyncSection.HOMEWORK, SyncSection.ATTACHMENTS)) {
+            refresh(force = true, section = section)
+            return
+        }
+        val owner = state.value.account?.cacheKey ?: return
+        try {
+            if (section == SyncSection.PERIODS) { loadPeriods(); return }
+            if (state.value.data.reportingPeriods.isEmpty()) loadPeriods()
+            if (state.value.account?.cacheKey != owner) return
+            val today = LocalDate.now(state.value.zoneId()).toString()
+            val periods = state.value.data.reportingPeriods
+            val period = periods.lastOrNull { today in it.start..it.end } ?: periods.lastOrNull { it.start <= today }
+                ?: throw ApiFailure(404, section.label)
+            if (section == SyncSection.FINAL) loadJournal(period) else loadAnalytics(period)
+        } catch (e: ApiFailure) {
+            editData(owner) { it.record(section, System.currentTimeMillis(), e.status) }
+            throw e
+        }
     }
 
     suspend fun loadDirectory() {
@@ -403,7 +444,7 @@ class DnevnikStore(private val context: Context) {
         val account = mutable.value.account?.takeIf { it.groupId.isNotBlank() } ?: return
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
         val periods = api.periods(account, token)
-        editData(account.cacheKey) { it.copy(reportingPeriods = periods) }
+        editData(account.cacheKey) { it.copy(reportingPeriods = periods).record(SyncSection.PERIODS, System.currentTimeMillis(), 200) }
     }
 
     suspend fun loadJournal(period: ReportingPeriod) {
@@ -414,7 +455,8 @@ class DnevnikStore(private val context: Context) {
         val report = api.journal(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
         editData(account.cacheKey) {
             val previous = it.analytics[period.id] ?: PeriodAnalytics()
-            it.copy(analytics = it.analytics + (period.id to previous.copy(marks = report.marks, final = report.final ?: previous.final)))
+            val next = it.copy(analytics = it.analytics + (period.id to previous.copy(marks = report.marks ?: previous.marks, final = report.final ?: previous.final)))
+            if (report.final != null) next.record(SyncSection.FINAL, System.currentTimeMillis(), 200) else next
         }
     }
 
@@ -423,7 +465,14 @@ class DnevnikStore(private val context: Context) {
         val account = current.account?.takeIf { it.groupId.isNotBlank() && it.person.isNotBlank() } ?: return
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
         val analytics = api.analytics(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
-        editData(account.cacheKey) { it.copy(analytics = it.analytics + (period.id to analytics)) }
+        editData(account.cacheKey) { val previous = it.analytics[period.id] ?: PeriodAnalytics()
+            var next = it.copy(analytics = it.analytics + (period.id to PeriodAnalytics(
+                analytics.marks ?: previous.marks, analytics.final ?: previous.final,
+                analytics.attendance ?: previous.attendance, analytics.ranks ?: previous.ranks)))
+                .record(SyncSection.ANALYTICS, System.currentTimeMillis(), 200)
+            if (analytics.final != null) next = next.record(SyncSection.FINAL, System.currentTimeMillis(), 200)
+            if (analytics.attendance != null) next = next.record(SyncSection.ATTENDANCE, System.currentTimeMillis(), 200)
+            next }
     }
 
     suspend fun editData(expectedAccount: String? = null, update: (Snapshot) -> Snapshot) = lock.withLock {
@@ -449,7 +498,7 @@ class DnevnikStore(private val context: Context) {
             (value.zone.isNotBlank() && value.zone !in java.time.ZoneId.getAvailableZoneIds()) ||
             (value.accent.isNotBlank() && !value.accent.matches(Regex("[0-9a-fA-F]{6}")))) return false
         updatePrefs { value.copy(biometric = it.biometric, dashboard = value.dashboard.distinct().filter { key ->
-            key in setOf("live", "schedule", "changes", "grades", "homework")
+            key in setOf("live", "schedule", "changes", "grades", "homework", "events", "sync")
         }) }
         return true
     }

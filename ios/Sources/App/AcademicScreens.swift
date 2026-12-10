@@ -1,0 +1,257 @@
+import SwiftUI
+import UIKit
+
+struct GradeCarousel: View {
+    @ObservedObject var store: DnevnikStore
+    @Environment(\.eekr) private var palette
+    @State private var selected: Grade?
+    @State private var journal = false
+    var body: some View {
+        EekrCard {
+            HStack {
+                Text("Успеваемость").font(EekrType.brand(14))
+                Spacer()
+                Button("Все оценки") { journal = true }.buttonStyle(EekrButtonStyle())
+            }
+            if store.data.grades.isEmpty { EekrCaption("Нет оценок в кэше") }
+            else {
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 10) {
+                        ForEach(Array(store.data.grades.prefix(max(1, min(100, store.prefs.carouselLimit ?? 12))))) { grade in
+                            Button {
+                                if store.prefs.haptics { UISelectionFeedbackGenerator().selectionChanged() }
+                                selected = grade
+                            } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Text(grade.value).font(EekrType.brand(30, .title))
+                                            .foregroundStyle(Color(eekrHex: gradeColorHex(grade.value, custom: store.prefs.gradeColors ?? [:])))
+                                        Spacer()
+                                        if let event = store.data.events?.first(where: { $0.category == .grades && $0.objectId == grade.id && !$0.read }) {
+                                            Image(systemName: event.before == nil ? "circle.fill" : "arrow.triangle.2.circlepath")
+                                                .foregroundStyle(palette.accent).accessibilityLabel(event.title)
+                                        }
+                                    }
+                                    Text(grade.subject).font(EekrType.body(14)).lineLimit(2)
+                                    EekrCaption(grade.date.isEmpty ? "Дата не указана" : String(grade.date.prefix(10)))
+                                    if let weight = grade.weight { EekrCaption("Вес · " + formattedAverage(weight)) }
+                                }
+                                .padding(12).frame(width: 164, alignment: .leading)
+                                .background(palette.raised, in: RoundedRectangle(cornerRadius: 16))
+                                .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.border))
+                            }.buttonStyle(.plain)
+                        }
+                    }.scrollTargetLayout()
+                }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
+                if let average = average(store.data.grades) { EekrCaption("Средний по кэшу (расчётный) · " + formattedAverage(average)) }
+            }
+        }
+        .sheet(item: $selected) { GradeDetails(store: store, grade: $0) }
+        .sheet(isPresented: $journal) { JournalScreen(store: store) }
+    }
+}
+
+struct GradeDetails: View {
+    @ObservedObject var store: DnevnikStore
+    let grade: Grade
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            ScreenPages {
+                EekrCard {
+                    Text(grade.value).font(EekrType.brand(40, .largeTitle))
+                        .foregroundStyle(Color(eekrHex: gradeColorHex(grade.value, custom: store.prefs.gradeColors ?? [:])))
+                    Text(grade.subject).font(EekrType.brand(16))
+                    EekrCaption("Дата из API · " + (grade.date.isEmpty ? "не указана" : grade.date))
+                    if let weight = grade.weight { EekrCaption("Вес · " + formattedAverage(weight)) }
+                    if !grade.included { EekrCaption("Не учитывается в среднем") }
+                    if let score = average(store.data.grades.filter { $0.subject == grade.subject }) {
+                        EekrCaption("Средний по кэшу · " + formattedAverage(score))
+                    }
+                    ForEach((store.data.events ?? []).filter { $0.category == .grades && $0.objectId == grade.id }) { event in
+                        Divider()
+                        Text(event.title)
+                        EekrCaption(event.detail)
+                    }
+                }
+            }.navigationTitle("Оценка").toolbar { Button("Готово") { dismiss() } }
+        }
+    }
+}
+
+struct EventPreview: View {
+    @ObservedObject var store: DnevnikStore
+    let open: () -> Void
+    var body: some View {
+        EekrCard {
+            Text("События").font(EekrType.brand(14))
+            let rows = (store.data.events ?? []).filter { !$0.archived }.prefix(3)
+            if rows.isEmpty { EekrCaption("Новые события появятся после синхронизации") }
+            ForEach(Array(rows)) { event in
+                Text(event.title)
+                EekrCaption(event.detail)
+            }
+            Button("Все события", action: open).buttonStyle(EekrButtonStyle())
+        }
+    }
+}
+
+struct EventsScreen: View {
+    @ObservedObject var store: DnevnikStore
+    var initialEvent: String? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var category: EventCategory?
+    @State private var filter = "Все"
+    @State private var selected: AcademicEvent?
+    @State private var confirmClear = false
+    private var visible: [AcademicEvent] {
+        (store.data.events ?? []).filter { event in
+            (category == nil || category == event.category) &&
+            (filter == "Архив" ? event.archived : !event.archived) &&
+            (filter != "Непрочитанные" || !event.read) &&
+            (filter != "Закреплённые" || event.pinned) &&
+            (query.isEmpty || (event.title + " " + event.detail).localizedCaseInsensitiveContains(query))
+        }.sorted { $0.pinned != $1.pinned ? $0.pinned : $0.detected > $1.detected }
+    }
+    private func modify(_ id: String, _ action: (inout AcademicEvent) -> Void) {
+        store.edit { snapshot in
+            if var events = snapshot.events, let index = events.firstIndex(where: { $0.id == id }) {
+                action(&events[index])
+                snapshot.events = events
+            }
+        }
+    }
+    var body: some View {
+        NavigationStack {
+            ScreenPages {
+                EekrField(label: "Поиск событий", value: $query)
+                EekrMenu("Категория", value: category?.label ?? "Все") {
+                    Button("Все") { category = nil }
+                    ForEach(EventCategory.allCases, id: \.self) { item in Button(item.label) { category = item } }
+                }
+                EekrMenu("Показать", value: filter) {
+                    ForEach(["Все", "Непрочитанные", "Закреплённые", "Архив"], id: \.self) { item in Button(item) { filter = item } }
+                }
+                Button("Прочитать все") {
+                    store.edit { snapshot in snapshot.events = snapshot.events?.map { event in var copy = event; copy.read = true; return copy } }
+                }.buttonStyle(EekrButtonStyle())
+                if visible.isEmpty { EekrEmpty(title: "Событий нет") }
+                ForEach(visible) { event in
+                    EekrCard {
+                        Button {
+                            modify(event.id) { $0.read = true }
+                            selected = event
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                EekrCaption(event.category.label + (event.read ? "" : " · Новое"))
+                                Text(event.title).font(EekrType.brand(13))
+                                Text(event.detail)
+                                EekrCaption(Date(timeIntervalSince1970: Double(event.detected) / 1000).formatted(.dateTime.day().month().hour().minute().timeZoneFor(store.prefs.clock.zone)))
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.buttonStyle(.plain)
+                        HStack {
+                            Button(event.pinned ? "Открепить" : "Закрепить") { modify(event.id) { $0.pinned.toggle() } }
+                            Spacer()
+                            Button(event.archived ? "Вернуть" : "Архив") { modify(event.id) { $0.archived.toggle() } }
+                        }.font(.caption)
+                    }
+                }
+                Button("Очистить историю", role: .destructive) { confirmClear = true }.buttonStyle(EekrButtonStyle(destructive: true))
+            }
+            .navigationTitle("Учебные события").toolbar { Button("Готово") { dismiss() } }
+        }
+        .confirmationDialog("Удалить историю событий этого аккаунта и группы?", isPresented: $confirmClear) {
+            Button("Очистить", role: .destructive) { store.edit { $0.events = [] } }
+        }
+        .sheet(item: $selected) { event in
+            NavigationStack {
+                ScreenPages {
+                    EekrCard {
+                        Text(event.title).font(EekrType.brand(16))
+                        Text(event.detail)
+                        if let before = event.before { EekrCaption("Было · " + before) }
+                        if let after = event.after { EekrCaption("Стало · " + after) }
+                        Button("Перейти к разделу") { store.route = event.category == .grades ? "grades" : event.category == .schedule ? "schedule" : event.category == .homework ? "homework" : "settings"; selected = nil; dismiss() }.buttonStyle(EekrButtonStyle())
+                    }
+                }.navigationTitle("Событие")
+            }
+        }
+        .task(id: initialEvent) {
+            if let initialEvent, let event = store.data.events?.first(where: { $0.id == initialEvent }) {
+                modify(event.id) { $0.read = true }
+                selected = event
+            }
+        }
+    }
+}
+
+struct SyncSettings: View {
+    @ObservedObject var store: DnevnikStore
+    @Environment(\.eekr) private var palette
+    @State private var message = ""
+    var body: some View {
+        EekrCard {
+            Text("Синхронизация").font(EekrType.brand(14))
+            EekrMenu("Режим", value: (store.prefs.syncMode ?? .automatic).label) {
+                ForEach(SyncMode.allCases, id: \.self) { mode in Button(mode.label) { store.configure { $0.syncMode = mode }; BackgroundSync.plan() } }
+            }
+            EekrCaption("Фоновое обновление зависит от iOS; без push новые данные обнаруживаются при синхронизации.")
+            ForEach(SyncSection.allCases, id: \.self) { section in
+                let state = store.data.section(section)
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(section.label)
+                        EekrCaption(state.status.map { $0 == 206 ? "Частично" : (200...299).contains($0) ? "Получено" : "Ошибка · HTTP \($0)" } ?? "Нет попыток")
+                        if state.succeeded > 0 { EekrCaption("Успех · " + Date(timeIntervalSince1970: Double(state.succeeded) / 1000).formatted(.dateTime.day().month().hour().minute())) }
+                    }
+                    Spacer()
+                    Button { Task { message = ""; do { try await store.refreshSection(section) } catch { message = error.localizedDescription } } } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }.buttonStyle(EekrIconButtonStyle()).disabled(store.busy || store.account == nil).accessibilityLabel("Обновить " + section.label)
+                }
+            }
+            if !message.isEmpty { EekrCaption(message, tone: palette.warning) }
+        }
+    }
+}
+
+struct AcademicSettings: View {
+    @ObservedObject var store: DnevnikStore
+    @State private var colorValue = ""
+    @State private var selectedColor = "5"
+    var body: some View {
+        EekrCard {
+            Text("Успеваемость").font(EekrType.brand(14))
+            EekrMenu("Карточек на главной", value: "\(store.prefs.carouselLimit ?? 12)") {
+                ForEach([6, 12, 24, 48], id: \.self) { count in Button(String(count)) { store.configure { $0.carouselLimit = count } } }
+            }
+            EekrMenu("Цвет оценки", value: selectedColor) {
+                ForEach(["5","4","3","2","1","other"], id: \.self) { key in Button(key == "other" ? "Другие" : key) { selectedColor = key; colorValue = gradeColorHex(key, custom: store.prefs.gradeColors ?? [:]) } }
+            }
+            EekrField(label: "HEX RRGGBB", value: $colorValue)
+            Button("Сохранить цвет") {
+                store.configure { var colors = $0.gradeColors ?? [:]; colors[selectedColor] = colorValue.uppercased(); $0.gradeColors = colors }
+            }.buttonStyle(EekrButtonStyle()).disabled(colorValue.count != 6 || UInt32(colorValue, radix: 16) == nil)
+            Button("Сбросить цвета") { store.configure { $0.gradeColors = nil } }.buttonStyle(EekrButtonStyle())
+        }
+        EekrCard {
+            Text("События и приватность").font(EekrType.brand(14))
+            EekrMenu("Хранить историю", value: "\(store.prefs.historyDays ?? 90) дней") {
+                ForEach([7, 30, 90, 180, 365], id: \.self) { days in Button("\(days) дней") { store.configure { $0.historyDays = days } } }
+            }
+            ForEach(EventCategory.allCases, id: \.self) { category in
+                Toggle("Уведомлять · " + category.label, isOn: Binding(get: { (store.prefs.enabledEvents ?? EventCategory.allCases).contains(category) }, set: { enabled in
+                    store.configure { prefs in
+                        var categories = prefs.enabledEvents ?? EventCategory.allCases
+                        categories.removeAll { $0 == category }
+                        if enabled { categories.append(category) }
+                        prefs.enabledEvents = categories
+                    }
+                }))
+            }
+            Toggle("Скрывать детали уведомлений", isOn: Binding(get: { store.prefs.hideEventDetails != false }, set: { value in store.configure { $0.hideEventDetails = value } }))
+            Button("Тестовое уведомление") { Task { await StudyNotifications.test() } }.buttonStyle(EekrButtonStyle())
+        }
+    }
+}

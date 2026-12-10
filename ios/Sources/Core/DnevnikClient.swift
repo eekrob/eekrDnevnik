@@ -141,7 +141,7 @@ actor DnevnikClient {
     }
 
     func schedule(_ account: Account, _ date: String, _ clock: StudyClock, _ token: String, cachedBells: Data? = nil) async throws
-    -> (week: StudyWeek, homework: [Homework]?, bells: Data?) {
+    -> (week: StudyWeek, homework: [Homework]?, bells: Data?, bellStatus: Int?) {
         let end = clock.shift(date, 6)
         let range = "startDate=\(date)&endDate=\(end)T23:59:59"
         var days: [Record]? = nil
@@ -158,20 +158,42 @@ actor DnevnikClient {
                 log.append(Diagnostic(method: "Личное расписание · формат", status: 422, durationMs: 0))
             }
         }
+        func groupLessons(_ from: String, _ to: String) async throws -> [(Record, Record)] {
+            let source = try await fetch("Расписание группы", "edu-groups/\(account.groupId)/lessons/\(from)/\(to)T23:59:59", token)
+            let entries = try rows(source, "lessons").flatMap { item -> [(Record, Record)] in
+                if item["lessons"] != nil { return try rows(item, "lessons").map { ($0, item) } }
+                return [(item, source as? Record ?? [:])]
+            }
+            _ = try entries.map { try normalizeLesson($0.0, $0.1, [], clock) }
+            return entries
+        }
         let lessons: [(Record, Record)]
-        if let personalLessons {
-            lessons = personalLessons
-        } else {
-            let source = try await fetch("Расписание группы", "edu-groups/\(account.groupId)/lessons/\(date)/\(end)T23:59:59", token)
-            lessons = try rows(source, "lessons").map { ($0, [:]) }
+        if let personalLessons { lessons = personalLessons }
+        else {
+            do { lessons = try await groupLessons(date, end) }
+            catch let failure as ApiFailure where failure.status == 422 {
+                var daily = [(Record, Record)]()
+                for offset in 0...6 {
+                    let day = clock.shift(date, offset)
+                    daily += try await groupLessons(day, day)
+                }
+                lessons = daily
+            }
         }
         let basic = try lessons.map { try normalizeLesson($0.0, $0.1, [], clock) }
         var stored = cachedBells
+        var bellStatus: Int?
         var bells = cachedBells.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [Record] } ?? []
-        if cachedBells == nil && basic.contains(where: { $0.start.isEmpty || $0.end.isEmpty }),
-           let raw = try await optional("Расписание звонков", "edu-groups/\(account.groupId)/timetables", token) {
-            bells = (raw as? Record)?.array("Items") ?? (raw as? [Record])?.flatMap { $0.array("Items") } ?? []
-            stored = try? JSONSerialization.data(withJSONObject: bells)
+        if cachedBells == nil && basic.contains(where: { !$0.cancelled && ($0.start.isEmpty || $0.end.isEmpty) }) {
+            do {
+                let raw = try await fetch("Расписание звонков", "edu-groups/\(account.groupId)/timetables", token)
+                let table = try rows(raw, "Items", "items", "timetables")
+                bells = table.flatMap { item in
+                    item["Items"] != nil ? item.array("Items") : item["items"] != nil ? item.array("items") : [item]
+                }
+                if bells.isEmpty { bellStatus = 404 }
+                else { stored = try JSONSerialization.data(withJSONObject: bells); bellStatus = 200 }
+            } catch let failure as ApiFailure { bellStatus = failure.status }
         }
         var seen = Set<String>()
         let normalized = bells.isEmpty ? basic : try lessons.map { try normalizeLesson($0.0, $0.1, bells, clock) }
@@ -180,11 +202,11 @@ actor DnevnikClient {
             guard !list.isEmpty, list.allSatisfy({ $0["homeworks"] is [Record] }) else { return nil }
             return list.flatMap { day in day.array("homeworks").map { normalizeHomework($0, day) } }
         }
-        return (StudyWeek(source: days == nil ? "group" : "person", rows: result, fetched: epochMs()), home, stored)
+        return (StudyWeek(source: days == nil ? "group" : "person", rows: result, fetched: epochMs()), home, stored, bellStatus)
     }
 
     func grades(_ account: Account, _ date: String, _ clock: StudyClock, _ lessons: [Lesson], _ token: String) async throws -> [Grade] {
-        guard !account.person.isEmpty else { return [] }
+        guard !account.person.isEmpty else { throw ApiFailure(status: 404, endpoint: "Оценки") }
         let begin = clock.shift(date, -29)
         return try await grades(account, begin, date, lessons, token)
     }
@@ -192,6 +214,7 @@ actor DnevnikClient {
     private func grades(_ account: Account, _ begin: String, _ date: String, _ lessons: [Lesson], _ token: String) async throws -> [Grade] {
         let response = try await fetch("Оценки", "persons/\(account.person)/edu-groups/\(account.groupId)/marks/\(begin)/\(date)T23:59:59", token)
         let raw = try rows(response, "marks")
+        guard raw.allSatisfy({ !$0.text("value", "textValue").isEmpty }) else { throw ApiFailure(status: 422, endpoint: "Оценки") }
         var names = Dictionary(lessons.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         if raw.contains(where: { ($0["subject"] as? Record)?.text("name").isEmpty != false && names[$0.id("lesson_str", "lesson")] == nil }),
            let source = try await optionalRows("Предметы для оценок", "edu-groups/\(account.groupId)/lessons/\(begin)/\(date)T23:59:59", token, keys: ["lessons"]) {
@@ -413,9 +436,10 @@ private func clocks(_ value: String) -> [String] {
     }
 }
 func normalizeLesson(_ raw: Record, _ day: Record, _ bells: [Record], _ clock: StudyClock) throws -> Lesson {
-    let date = String((raw.text("date").isEmpty ? day.text("date") : raw.text("date")).prefix(10))
+    let rawDate = raw.text("date", "lessonDate", "startDate")
+    let date = String((rawDate.isEmpty ? day.text("date", "day", "lessonDate") : rawDate).prefix(10))
     guard let weekday = clock.weekday(date), !raw.identifier.isEmpty else { throw ApiFailure(status: 422, endpoint: "Расписание") }
-    let number = Int(raw.text("number")) ?? 0
+    let number = Int(raw.text("number", "lessonNumber", "LessonNumber")) ?? 0
     let days = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
     let matches = Set(bells.filter { bell in
         let whenDays = (bell["DaysOfWeek"] as? [Any] ?? []).map { String(describing: $0).lowercased() }
@@ -423,7 +447,7 @@ func normalizeLesson(_ raw: Record, _ day: Record, _ bells: [Record], _ clock: S
     }.map { (clocks($0.text("Start")).first ?? "") + "|" + (clocks($0.text("Finish")).first ?? "") })
     let fallback = matches.count == 1 ? matches.first?.components(separatedBy: "|") ?? [] : []
     let hours = clocks(raw.text("hours"))
-    let lookup = day.array("subjects").first { $0.identifier == raw.id("subjectId", "subject") }
+    let lookup = day.array("subjects").first { $0.identifier == raw.id("subjectId_str", "subjectId", "subject_str", "subject") }
     let name = ((raw["subject"] as? Record)?.text("name") ?? lookup?.text("name") ?? raw.text("subjectName", "title"))
     let rawTeachers = (raw["teachers_str"] as? [Any] ?? raw["teachers"] as? [Any] ?? [])
     let teacherIds = rawTeachers.map { ($0 as? Record)?.identifier ?? String(describing: $0) }.sorted()
@@ -437,7 +461,7 @@ func normalizeLesson(_ raw: Record, _ day: Record, _ bells: [Record], _ clock: S
     let topic = raw.text("topic", "lessonTopic", "title")
     return Lesson(id: raw.identifier, date: date, number: number, name: name.isEmpty ? "Предмет не указан" : name,
                   start: clocks(raw.text("startTime", "start")).first ?? hours.first ?? fallback.first ?? "",
-                  end: clocks(raw.text("endTime", "finish")).first ?? hours.dropFirst().first ?? fallback.dropFirst().first ?? "",
+                  end: clocks(raw.text("endTime", "finishTime", "finish", "end")).first ?? hours.dropFirst().first ?? fallback.dropFirst().first ?? "",
                   room: room.isEmpty ? ((raw["classroom"] as? Record)?.text("name") ?? "") : room,
                   teacher: teachers.isEmpty ? raw.text("teacherName") : teachers.joined(separator: ", "),
                   cancelled: ["cancelled", "canceled"].contains(raw.text("status").lowercased()) ||

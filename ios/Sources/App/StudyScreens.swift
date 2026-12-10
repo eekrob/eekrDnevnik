@@ -198,8 +198,10 @@ struct SettingsScreen: View {
         ScreenPages {
             Text("Настройки").font(EekrType.brand(23, .title))
             accounts
-            if store.account == nil && linking { ConnectCard(store: store) }
+            if linking { ConnectCard(store: store) }
             appearance
+            AcademicSettings(store: store)
+            SyncSettings(store: store)
             system
             links
         }
@@ -362,7 +364,7 @@ struct SettingsScreen: View {
         }
     }
     private var dashboardOrder: some View {
-        let labels = ["live": "Текущее занятие", "schedule": "Учебный день", "changes": "Изменения", "grades": "Оценки", "homework": "Задания"]
+        let labels = ["live": "Текущее занятие", "schedule": "Учебный день", "changes": "Изменения", "grades": "Оценки", "homework": "Задания", "events": "События", "sync": "Синхронизация"]
         let items = store.prefs.dashboard
         let displayed = items + labels.keys.filter { !items.contains($0) }.sorted()
         return VStack {

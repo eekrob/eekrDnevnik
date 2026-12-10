@@ -1,0 +1,50 @@
+package com.eekrob.eekrdnevnik
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+class AcademicCoreTest {
+    @Serializable data class Fixture(val from: String, val to: String, val before: List<Grade>, val after: List<Grade>)
+    private fun fixture() = Json.decodeFromString<Fixture>(javaClass.getResource("/academic-events.json")!!.readText())
+    @Test fun firstLoadPartialAndComparableComplete() {
+        val f = fixture()
+        assertTrue(EventEngine.grades(emptyList(), f.after, SectionSync(), 2000, f.from, f.to).isEmpty())
+        val baseline = SectionSync(1000, 1000, 200, f.from, f.to)
+        val partial = EventEngine.grades(f.before, f.after, baseline, 2000, f.from, f.to)
+        assertEquals(listOf("Оценка изменена", "Новая оценка"), partial.map { it.title })
+        assertEquals("3", partial.first().before)
+        assertEquals("4/5", partial.last().after)
+        assertEquals(3, EventEngine.grades(f.before, f.after, baseline, 2000, f.from, f.to, true).size)
+        assertEquals(3, mergeGrades(f.before, f.after).size)
+        assertTrue(EventEngine.grades(mergeGrades(f.before, f.after), f.after, baseline, 3000, f.from, f.to).isEmpty())
+    }
+    @Test fun independentSyncAndMigration() {
+        val data = Snapshot().record(SyncSection.GRADES, 1000, 200)
+            .record(SyncSection.HOMEWORK, 2000, 503).record(SyncSection.GRADES, 3000, 429)
+        assertEquals(1000L, data.section(SyncSection.GRADES).succeeded)
+        assertEquals(429, data.section(SyncSection.GRADES).status)
+        assertEquals(0L, data.section(SyncSection.HOMEWORK).succeeded)
+        assertEquals(0L, data.section(SyncSection.SCHEDULE).attempted)
+        assertEquals(0L, Json.decodeFromString<Snapshot>("{}").section(SyncSection.GRADES).succeeded)
+    }
+    @Test fun midnightAndEventDedup() {
+        val zone = ZoneId.of("Asia/Omsk")
+        val lesson = Lesson("1", "2026-09-07", 1, "Практикум", "23:30", "00:30")
+        val now = LocalDateTime.parse("2026-09-08T00:05").atZone(zone).toInstant()
+        assertEquals("1", dayState(listOf(lesson), now, zone).current?.id)
+        val event = AcademicEvent("x", EventCategory.GRADES, "1", "Новая оценка", "5", 1000)
+        assertEquals(1, Snapshot().appendEvents(listOf(event, event), 1000, 90).events.size)
+        assertEquals(defaultGradeColors["other"], gradeColorHex("4/5"))
+    }
+    @Test fun glassApiAndPowerFallback() {
+        assertEquals(GlassLevel.STATIC, glassLevel(26, true, "automatic", "Automatic", false))
+        assertEquals(GlassLevel.BLUR, glassLevel(31, true, "automatic", "Automatic", false))
+        assertEquals(GlassLevel.REFRACTION, glassLevel(33, true, "automatic", "Automatic", false))
+        assertEquals(GlassLevel.STATIC, glassLevel(35, true, "automatic", "Automatic", true))
+        assertEquals(GlassLevel.CLASSIC, glassLevel(35, false, "automatic", "Automatic", false))
+    }
+}

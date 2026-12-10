@@ -2,6 +2,7 @@ import AuthenticationServices
 import BackgroundTasks
 import EventKit
 import LocalAuthentication
+import Network
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -11,6 +12,7 @@ import UserNotifications
     @Published private(set) var active = false
     private var session: ASWebAuthenticationSession?
     private var state: String?
+    private var started: Date?
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -26,6 +28,7 @@ import UserNotifications
         }
         message = ""
         state = nonce
+        started = Date()
         let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: "eekrdnevnik") { [weak self] callback, _ in
             Task { @MainActor in
                 guard let self, self.state == nonce else { return }
@@ -44,10 +47,12 @@ import UserNotifications
 
     func finish(_ url: URL?, store: DnevnikStore) {
         guard let state else { return }
+        let age = started.map { Date().timeIntervalSince($0) } ?? -1
+        started = nil
         self.state = nil
         session = nil
         active = false
-        guard let url, let token = OAuth.token(url.absoluteString, expectedState: state) else {
+        guard age >= 0, age <= 900, let url, let token = OAuth.token(url.absoluteString, expectedState: state) else {
             message = "Вход прерван или Дневник.ру не вернул токен. Попробуй ещё раз или используй ручной вход."
             return
         }
@@ -107,30 +112,45 @@ import UserNotifications
             guard current == revision else { return }
             let content = UNMutableNotificationContent()
             content.title = event.1
-            content.body = event.3
+            content.body = prefs.biometric || prefs.hideEventDetails != false ? "Открой eekrDnevnik для подробностей" : event.3
             content.sound = prefs.quiet ? nil : .default
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, event.2.timeIntervalSinceNow), repeats: false)
             try? await center.add(UNNotificationRequest(identifier: prefix + event.0, content: content, trigger: trigger))
         }
     }
-    static func changes(_ schedule: Int, _ grades: Int, _ homework: Int, _ prefs: Preferences) async {
-        guard prefs.notifications else { return }
-        let items = [("changes", "Изменилось расписание", schedule), ("grades", "Новые оценки", grades), ("tasks", "Новые задания", homework)]
-        for item in items where item.2 > 0 {
+    static func test() async {
+        guard await request() else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "eekrDnevnik"
+        content.body = "Проверка уведомлений"
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "eekr-test", content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)))
+    }
+    static func events(_ events: [AcademicEvent], _ prefs: Preferences) async {
+        guard prefs.notifications, !prefs.quiet else { return }
+        let allowed = prefs.enabledEvents ?? EventCategory.allCases
+        for event in events.filter({ allowed.contains($0.category) }) {
             let content = UNMutableNotificationContent()
-            content.title = item.1
-            content.body = "Записей: \(item.2)"
-            content.sound = prefs.quiet ? nil : .default
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: item.0, content: content, trigger: nil))
+            content.title = event.title
+            content.body = prefs.biometric || prefs.hideEventDetails != false ? "Открой eekrDnevnik для подробностей" : event.detail
+            content.sound = .default
+            content.threadIdentifier = event.category.rawValue
+            content.userInfo = ["eventId": event.id]
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "event-" + event.id, content: content, trigger: nil))
         }
     }
+
 }
 
 enum BackgroundSync {
     static var identifier: String { (Bundle.main.bundleIdentifier ?? "com.eekrob.eekrdnevnik") + ".refresh" }
-    static func plan() {
+    @MainActor static func plan() {
+        let mode = DnevnikStore.shared.prefs.syncMode ?? .automatic
+        guard mode != .manual && mode != .foreground, DnevnikStore.shared.account != nil else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+            return
+        }
         let request = BGAppRefreshTaskRequest(identifier: identifier)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: (mode == .economy ? 120 : 30) * 60)
         try? BGTaskScheduler.shared.submit(request)
     }
 }
@@ -174,6 +194,22 @@ enum DeviceProtection {
         case time, access
         var errorDescription: String? {
             self == .time ? "Время занятия не указано" : "Календарь не разрешил сохранить событие"
+        }
+    }
+}
+
+enum NetworkStatus {
+    static func wifi() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+            var completed = false
+            monitor.pathUpdateHandler = { path in
+                guard !completed else { return }
+                completed = true
+                monitor.cancel()
+                continuation.resume(returning: path.status == .satisfied)
+            }
+            monitor.start(queue: DispatchQueue(label: "eekr.network"))
         }
     }
 }

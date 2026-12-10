@@ -127,20 +127,28 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         } catch { status = "Не удалось удалить аккаунт. Повтори выход." }
     }
 
-    func refresh(_ date: String? = nil, force: Bool = false, horizon: Int = 1) async {
+    func refresh(_ date: String? = nil, force: Bool = false, horizon: Int = 1, section: SyncSection? = nil, background: Bool = false) async {
         guard !busy, let selected = account, !selected.groupId.isEmpty, let database else { return }
         guard let token = Keychain.token(selected.id) else {
             status = ApiFailure(status: 401, endpoint: "Профиль").localizedDescription
             return
         }
+        let startGeneration = generation
+        let syncMode = prefs.syncMode ?? .automatic
+        if !force && date == nil && (syncMode == .manual || (background && syncMode == .foreground)) { return }
+        if !force && syncMode == .wifi && !(await NetworkStatus.wifi()) { return }
+        guard generation == startGeneration, !busy else { return }
         let now = epochMs()
+        let interval: Int64 = syncMode == .economy ? 3_600_000 : 1_200_000
         let clock = prefs.clock
         let today = clock.day(Date())
         let first = clock.monday(date ?? today)
         let dates = (0...min(4, max(0, horizon))).map { clock.shift(first, $0 * 7) }.filter {
-            force || now - (data.weeks[$0]?.fetched ?? 0) > 600_000
+            (section == nil || section == .schedule || section == .bells) && (force || now - (data.weeks[$0]?.fetched ?? 0) > (syncMode == .economy ? 3_600_000 : 600_000))
         }
-        let extras = date == nil && (force || now - data.optionalSync > 1_200_000)
+        let fetchGrades = date == nil && (section == nil || section == .grades) && (force || data.section(.grades).due(now, interval))
+        let fetchHomework = date == nil && (section == nil || section == .homework || section == .attachments) && (force || data.section(.homework).due(now, interval))
+        let extras = fetchGrades || fetchHomework
         guard !dates.isEmpty || extras else { return }
         let id = generation
         busy = true
@@ -150,6 +158,8 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         var updated = data
         var foundHomework: [Homework]?
         var foundGrades: [Grade]?
+        var events = [AcademicEvent]()
+        var attempted = false
         var changes = [Change]()
         var errors = [ApiFailure]()
         var observed = false
@@ -159,64 +169,85 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             for week in dates {
                 do {
                     try Task.checkCancellation()
-                    let incoming = try await api.schedule(selected, week, clock, token, cachedBells: bells)
+                    attempted = true
+                    let incoming = try await api.schedule(selected, week, clock, token, cachedBells: section == .bells ? nil : bells)
                     guard generation == id else { return }
-                    if let lookup = incoming.bells, bells == nil {
+                    updated.record(.schedule, at: now, status: 200, from: week, to: clock.shift(week, 6))
+                    if let bellStatus = incoming.bellStatus {
+                        updated.record(.bells, at: now, status: bellStatus)
+                        if bellStatus != 200 { errors.append(ApiFailure(status: bellStatus, endpoint: "Звонки")) }
+                    }
+                    if let lookup = incoming.bells, bells == nil || section == .bells {
                         bells = lookup
                         try database.put(BellCache(fetched: now, data: lookup), key: "bells-" + selected.cacheKey, owner: selected.id)
                     }
                     if week == clock.monday(today) { foundHomework = incoming.homework }
                     if let previous = updated.weeks[week], incoming.week.source == previous.source {
-                        changes += differences(previous.rows, incoming.week.rows, now)
+                        changes += differences(previous.rows, incoming.week.rows, now).filter { $0.after != nil }
                     }
                     updated.weeks[week] = incoming.week
                     observed = true
                 } catch let failure as ApiFailure {
+                    updated.record(.schedule, at: now, status: failure.status)
                     errors.append(failure)
                     if [0, 401, 429].contains(failure.status) { break }
                 }
             }
             if extras && !errors.contains(where: { [0, 401, 429].contains($0.status) }) {
-                let lessons = updated.lessons
-                async let grades = api.grades(selected, today, clock, lessons, token)
-                let supplemental = foundHomework
-                async let homework = api.homework(selected, today, clock, token, supplemental: supplemental)
-                do { foundGrades = try await grades }
-                catch let failure as ApiFailure { errors.append(failure) }
-                do { foundHomework = try await homework }
-                catch let failure as ApiFailure {
-                    if ![403, 404].contains(failure.status) || foundHomework == nil { errors.append(failure) }
+                if fetchGrades {
+                    attempted = true
+                    do {
+                        foundGrades = try await api.grades(selected, today, clock, updated.lessons, token)
+                        let from = clock.shift(today, -29)
+                        events += EventEngine.grades(data.grades, foundGrades ?? [], baseline: data.section(.grades), at: now, from: from, to: today)
+                        updated.record(.grades, at: now, status: 200, from: from, to: today)
+                        observed = true
+                    } catch let failure as ApiFailure {
+                        updated.record(.grades, at: now, status: failure.status)
+                        errors.append(failure)
+                    }
                 }
-                if foundGrades != nil || foundHomework != nil {
-                    updated.optionalSync = now
-                    observed = true
+                if fetchHomework && !errors.contains(where: { [0, 401, 429].contains($0.status) }) {
+                    attempted = true
+                    do {
+                        foundHomework = try await api.homework(selected, today, clock, token, supplemental: foundHomework)
+                        if let tasks = foundHomework {
+                            events += EventEngine.homework(data.homework, tasks, baseline: data.section(.homework), at: now)
+                            updated.record(.homework, at: now, status: 200, from: today, to: clock.shift(today, 6))
+                            updated.record(.attachments, at: now, status: tasks.contains(where: \.hasUnresolvedFiles) ? 206 : 200)
+                            observed = true
+                        } else { updated.record(.homework, at: now, status: 404) }
+                    } catch let failure as ApiFailure {
+                        foundHomework = nil
+                        updated.record(.homework, at: now, status: failure.status)
+                        errors.append(failure)
+                    }
                 }
             }
             try Task.checkCancellation()
             guard generation == id else { return }
-            if observed {
-                let addedGrades = data.optionalSync == 0 ? 0 : foundGrades?.filter { grade in
-                    !data.grades.contains { $0.id == grade.id && $0.value == grade.value }
-                }.count ?? 0
-                let addedTasks = data.optionalSync == 0 ? 0 : foundHomework?.filter { task in
-                    !data.homework.contains { $0.id == task.id }
-                }.count ?? 0
-                if let foundGrades { updated.grades = foundGrades }
-                if let foundHomework {
-                    var seen = Set<String>()
-                    updated.homework = foundHomework.filter { seen.insert($0.id).inserted }
+            if observed || attempted {
+                if let foundGrades { updated.grades = mergeGrades(data.grades, foundGrades) }
+                if let foundHomework, fetchHomework, updated.section(.homework).succeeded == now {
+                    updated.homework = mergeHomework(foundHomework, data.homework) ?? data.homework
                 }
+                events += EventEngine.schedule(changes)
                 updated.weeks = Dictionary(uniqueKeysWithValues: updated.weeks.sorted { $0.value.fetched > $1.value.fetched }
                     .prefix(45).map { ($0.key, $0.value) })
+                updated.events = data.events
+                updated.appendEvents(events, at: now, retention: prefs.historyDays ?? 90)
+                updated.study = data.study
+                updated.scheduleAppearance = data.scheduleAppearance
                 updated.notes = data.notes
                 updated.done = data.done
                 updated.localTasks = data.localTasks
                 updated.changes = Array((Array(changes.reversed()) + data.changes).prefix(200))
-                updated.lastSync = now
+                if observed { updated.lastSync = now }
                 try database.put(updated, key: "snapshot-" + selected.cacheKey, owner: selected.id)
                 data = updated
                 await StudyNotifications.plan(updated, prefs)
-                await StudyNotifications.changes(changes.count, addedGrades, addedTasks, prefs)
+                guard generation == id else { return }
+                await StudyNotifications.events(events, prefs)
                 guard generation == id else { return }
             }
             if let failure = errors.first(where: { $0.status == 401 }) ?? errors.first { await report(failure, generation: id) }
@@ -233,6 +264,27 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         diagnostics = items
         status = (error as? ApiFailure)?.localizedDescription ?? "Не удалось сохранить данные"
         offline = (error as? ApiFailure).map { [0, 429].contains($0.status) || $0.status >= 500 } ?? false
+    }
+
+    func refreshSection(_ section: SyncSection) async throws {
+        if [.schedule, .bells, .grades, .homework, .attachments].contains(section) {
+            await refresh(force: true, section: section)
+            return
+        }
+        do {
+            if section == .periods { try await loadPeriods(); return }
+            if data.reportingPeriods?.isEmpty != false { try await loadPeriods() }
+            let today = prefs.clock.day(Date())
+            guard let period = data.reportingPeriods?.last(where: { $0.start <= today && today <= $0.end }) ??
+                    data.reportingPeriods?.last(where: { $0.start <= today }) else {
+                throw ApiFailure(status: 404, endpoint: section.label)
+            }
+            if section == .final { try await loadJournal(period) }
+            else { try await loadAnalytics(period) }
+        } catch {
+            if let failure = error as? ApiFailure { edit { $0.record(section, at: epochMs(), status: failure.status) } }
+            throw error
+        }
     }
 
     func loadDirectory() async throws {
@@ -273,7 +325,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         let id = generation
         let periods = try await api.periods(account, prefs.clock, token)
         guard generation == id else { throw CancellationError() }
-        edit { $0.reportingPeriods = periods }
+        edit { $0.reportingPeriods = periods; $0.record(.periods, at: epochMs(), status: 200) }
     }
 
     func loadJournal(_ period: ReportingPeriod) async throws {
@@ -288,10 +340,11 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         edit {
             var cached = $0.analytics ?? [:]
             var periodData = cached[period.id] ?? PeriodAnalytics()
-            periodData.marks = report.marks
+            periodData.marks = report.marks ?? periodData.marks
             periodData.final = report.final ?? periodData.final
             cached[period.id] = periodData
             $0.analytics = cached
+            if report.final != nil { $0.record(.final, at: epochMs(), status: 200) }
         }
     }
 
@@ -303,7 +356,15 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         guard generation == id else { throw CancellationError() }
         edit {
             var cached = $0.analytics ?? [:]
-            cached[period.id] = result
+            var merged = cached[period.id] ?? PeriodAnalytics()
+            merged.marks = result.marks ?? merged.marks
+            merged.final = result.final ?? merged.final
+            merged.attendance = result.attendance ?? merged.attendance
+            merged.ranks = result.ranks ?? merged.ranks
+            cached[period.id] = merged
+            $0.record(.analytics, at: epochMs(), status: 200)
+            if result.final != nil { $0.record(.final, at: epochMs(), status: 200) }
+            if result.attendance != nil { $0.record(.attendance, at: epochMs(), status: 200) }
             $0.analytics = cached
         }
     }
@@ -347,7 +408,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             prefs = value
             prefs.biometric = locked
             var seen = Set<String>()
-            prefs.dashboard = prefs.dashboard.filter { ["live", "schedule", "changes", "grades", "homework"].contains($0) && seen.insert($0).inserted }
+            prefs.dashboard = prefs.dashboard.filter { ["live", "schedule", "changes", "grades", "homework", "events", "sync"].contains($0) && seen.insert($0).inserted }
         }
         return true
     }
