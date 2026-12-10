@@ -1,14 +1,18 @@
-# Архитектура
+# Архитектура eekrCore 0.2
 
 | Слой | iOS | Android |
 | --- | --- | --- |
-| API и правила | Sources/Core | Models.kt, DnevnikApi.kt |
-| Хранилище | SQLite, Keychain | Room, Android Keystore |
-| Интерфейс | SwiftUI, eekrUI | Compose, eekrUI |
-| Виджеты | App Group, WidgetKit | Glance, RemoteViews |
-| Синхронизация | BGTaskScheduler | WorkManager |
-| Системные события | ActivityKit, UserNotifications, App Intents | Notifications, ярлыки, плитка, deep links |
+| API и модели | DnevnikClient, Models, AcademicCore | DnevnikApi, Models, AcademicCore |
+| Авторизация | LoginBrowser, Keychain | Custom Tabs, Vault/Keystore |
+| Хранилище | Storage / SQLite | Room |
+| Синхронизация и события | DnevnikStore, SectionSync, EventEngine | DnevnikStore, SectionSync, EventEngine |
+| Интерфейс | SwiftUI, eekrUI | Compose, eekrUI, Backdrop |
+| Виджеты | Не входят в сборку | Glance, RemoteViews |
+| Фоновые задачи | BGTaskScheduler | WorkManager |
+| Системные функции | UserNotifications, App Intents, EventKit | Notifications, ярлыки, плитка, deep links |
 
-Открытие приложения показывает локальный снимок. TTL недели составляет 10 минут, справочника звонков — 6 часов, дополнительных данных — 20 минут. Кэш изолирован по аккаунту, группе и заведению. Снимок iOS для виджетов публикуется атомарно через App Group без токена и заметок. Пагинация читает сохранённые записи. Временные ошибки получают до двух повторов с паузой.
+Сохраняется существующая схема БД и ключи снимков: аккаунт, группа, заведение. Новые поля снимка и настроек имеют значения по умолчанию или optional для чтения данных 0.1.6. Access Token не попадает в снимок. Каждый раздел имеет время попытки, успеха и статус. Отдельно хранятся параметры диапазона для сопоставления событий. История событий сохраняется вместе со снимком до локального уведомления, повторный просмотр одного ответа не генерирует новое событие. Для автоматического обнаружения удаления оценок пока не предполагается полнота набора по одному ответу API.
 
-Обе платформы используют общий файл дизайн-токенов и синтетические ответы из shared/fixtures. Unbounded, Inter и JetBrains Mono встроены в сборки, тексты SIL OFL 1.1 лежат в assets/fonts. AndroidX, Kotlin и Jetpack используют Apache 2.0. XcodeGen используется при сборке, лицензия MIT.
+Тестовые контракты, общие JSON fixtures и дизайн-токены находятся в shared. Тайм-ауты системы фоновой работы не обходятся. Android Backdrop 1.0.0 (Apache-2.0) имеет minSdk 21, интеграция использует blur на API 31+ и lens на API 33+, статические поверхности на API 26–30 и при энергосбережении. Glance/RemoteViews не используют шейдеры. iOS 26 использует нативные SwiftUI TabView и glass controls; iOS 17–25 — eekr Glass.
+
+Unbounded, Inter и JetBrains Mono встроены в сборки, лицензии SIL OFL 1.1 находятся в assets/fonts.

@@ -16,10 +16,16 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
     @Published private(set) var diagnostics = [Diagnostic]()
     let downloads = StudyDownloads()
     @Published var route = "home"
+    @Published var focusedEvent: String?
     private var database: Storage?
     private let api = DnevnikClient()
     private var generation = UUID()
     private let defaults = UserDefaults.standard
+    private var schoolZoneAttempts = [String: Int64]()
+    var clock: StudyClock {
+        let offset = account.flatMap { selected in selected.schools.first { $0.id == selected.schoolId }?.offsetSeconds }
+        return StudyClock(zone: TimeZone(identifier: prefs.zone) ?? offset.flatMap(TimeZone.init(secondsFromGMT:)) ?? .current)
+    }
 
     var linked: Bool { account != nil || mode == "demo" || mode == "manual" }
     var demo: Bool { mode == "demo" }
@@ -48,15 +54,17 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         offline = false
         diagnostics = []
         status = ""
+        focusedEvent = nil
         StudyNotifications.clear()
         setMode(id)
+        BackgroundSync.plan()
     }
 
     private func setMode(_ id: String) {
         account = accounts.first { $0.id == id }
         mode = account?.id ?? (["demo", "manual"].contains(id) ? id : "none")
         defaults.set(mode, forKey: "active.mode")
-        if demo { data = sample(prefs.clock.day(Date()), prefs.clock) }
+        if demo { data = sample(self.clock.day(Date()), self.clock) }
         else if let key = account?.cacheKey ?? (manual ? "manual" : nil) {
             let cached: Snapshot = (try? database?.get("snapshot-" + key)) ?? Snapshot()
             data = account == nil ? cached : cached.withoutDemoData()
@@ -119,7 +127,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             let temporary = FileManager.default.temporaryDirectory
             let exports = try? FileManager.default.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)
             for item in exports ?? [] where item.lastPathComponent.hasPrefix("eekr-") &&
-                ["png", "pdf"].contains(item.pathExtension) {
+                ["png", "pdf", "csv"].contains(item.pathExtension) {
                 try? FileManager.default.removeItem(at: item)
             }
             choose("none")
@@ -136,11 +144,32 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         let startGeneration = generation
         let syncMode = prefs.syncMode ?? .automatic
         if !force && date == nil && (syncMode == .manual || (background && syncMode == .foreground)) { return }
-        if !force && syncMode == .wifi && !(await NetworkStatus.wifi()) { return }
+        if !force && syncMode == .wifi {
+            guard await NetworkStatus.wifi() else { return }
+        }
         guard generation == startGeneration, !busy else { return }
         let now = epochMs()
         let interval: Int64 = syncMode == .economy ? 3_600_000 : 1_200_000
-        let clock = prefs.clock
+        if date == nil && prefs.zone.isEmpty && !selected.schoolId.isEmpty &&
+            selected.schools.first(where: { $0.id == selected.schoolId })?.offsetSeconds == nil &&
+            (force || now - (schoolZoneAttempts[selected.cacheKey] ?? 0) > 1_800_000) {
+            schoolZoneAttempts[selected.cacheKey] = now
+            if let offset = try? await api.schoolOffset(selected.schoolId, token),
+               generation == startGeneration, !busy {
+                var schools = selected.schools
+                if let index = schools.firstIndex(where: { $0.id == selected.schoolId }) { schools[index].offsetSeconds = offset }
+                else { schools.append(Institution(id: selected.schoolId, name: "Учебное заведение", offsetSeconds: offset)) }
+                let next = Account(id: selected.id, person: selected.person, name: selected.name, groups: selected.groups,
+                                   schools: schools, schoolId: selected.schoolId, groupId: selected.groupId)
+                let changed = accounts.map { $0.id == next.id ? next : $0 }
+                if (try? database.put(changed, key: "accounts", owner: "system")) != nil {
+                    accounts = changed
+                    account = next
+                }
+            }
+        }
+        guard generation == startGeneration, !busy else { return }
+        let clock = self.clock
         let today = clock.day(Date())
         let first = clock.monday(date ?? today)
         let dates = (0...min(4, max(0, horizon))).map { clock.shift(first, $0 * 7) }.filter {
@@ -237,6 +266,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 updated.events = data.events
                 updated.appendEvents(events, at: now, retention: prefs.historyDays ?? 90)
                 updated.study = data.study
+                updated.analytics = data.analytics
+                updated.reportingPeriods = data.reportingPeriods
+                updated.directory = data.directory
                 updated.scheduleAppearance = data.scheduleAppearance
                 updated.notes = data.notes
                 updated.done = data.done
@@ -245,7 +277,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 if observed { updated.lastSync = now }
                 try database.put(updated, key: "snapshot-" + selected.cacheKey, owner: selected.id)
                 data = updated
-                await StudyNotifications.plan(updated, prefs)
+                await StudyNotifications.plan(updated, prefs, clock: self.clock)
                 guard generation == id else { return }
                 await StudyNotifications.events(events, prefs)
                 guard generation == id else { return }
@@ -267,6 +299,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
     }
 
     func refreshSection(_ section: SyncSection) async throws {
+        let accountGeneration = generation
         if [.schedule, .bells, .grades, .homework, .attachments].contains(section) {
             await refresh(force: true, section: section)
             return
@@ -274,7 +307,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         do {
             if section == .periods { try await loadPeriods(); return }
             if data.reportingPeriods?.isEmpty != false { try await loadPeriods() }
-            let today = prefs.clock.day(Date())
+            let today = self.clock.day(Date())
             guard let period = data.reportingPeriods?.last(where: { $0.start <= today && today <= $0.end }) ??
                     data.reportingPeriods?.last(where: { $0.start <= today }) else {
                 throw ApiFailure(status: 404, endpoint: section.label)
@@ -282,7 +315,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             if section == .final { try await loadJournal(period) }
             else { try await loadAnalytics(period) }
         } catch {
-            if let failure = error as? ApiFailure { edit { $0.record(section, at: epochMs(), status: failure.status) } }
+            if generation == accountGeneration, let failure = error as? ApiFailure { edit { $0.record(section, at: epochMs(), status: failure.status) } }
             throw error
         }
     }
@@ -302,7 +335,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         guard generation == id else { throw CancellationError() }
         if let topic {
             edit { data in
-                let week = prefs.clock.monday(lesson.date)
+                let week = self.clock.monday(lesson.date)
                 if let index = data.weeks[week]?.rows.firstIndex(where: { $0.id == lesson.id }) {
                     data.weeks[week]?.rows[index].topic = topic
                 }
@@ -323,7 +356,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
     func loadPeriods() async throws {
         guard let account, !account.groupId.isEmpty, let token = Keychain.token(account.id) else { return }
         let id = generation
-        let periods = try await api.periods(account, prefs.clock, token)
+        let periods = try await api.periods(account, self.clock, token)
         guard generation == id else { throw CancellationError() }
         edit { $0.reportingPeriods = periods; $0.record(.periods, at: epochMs(), status: 200) }
     }
@@ -334,13 +367,13 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         }
         guard let token = Keychain.token(account.id) else { throw ApiFailure(status: 401, endpoint: "Журнал оценок") }
         let id = generation
-        let report = try await api.journal(account, period, prefs.clock.day(Date()), data.lessons, token)
+        let report = try await api.journal(account, period, self.clock.day(Date()), data.lessons, token)
         try Task.checkCancellation()
         guard generation == id else { throw CancellationError() }
         edit {
             var cached = $0.analytics ?? [:]
             var periodData = cached[period.id] ?? PeriodAnalytics()
-            periodData.marks = report.marks ?? periodData.marks
+            periodData.marks = report.marks.map { mergeGrades(periodData.marks ?? [], $0) } ?? periodData.marks
             periodData.final = report.final ?? periodData.final
             cached[period.id] = periodData
             $0.analytics = cached
@@ -352,12 +385,12 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         guard let account, !account.person.isEmpty, !account.groupId.isEmpty,
               let token = Keychain.token(account.id) else { return }
         let id = generation
-        let result = try await api.analytics(account, period, prefs.clock.day(Date()), data.lessons, token)
+        let result = try await api.analytics(account, period, self.clock.day(Date()), data.lessons, token)
         guard generation == id else { throw CancellationError() }
         edit {
             var cached = $0.analytics ?? [:]
             var merged = cached[period.id] ?? PeriodAnalytics()
-            merged.marks = result.marks ?? merged.marks
+            merged.marks = result.marks.map { mergeGrades(merged.marks ?? [], $0) } ?? merged.marks
             merged.final = result.final ?? merged.final
             merged.attendance = result.attendance ?? merged.attendance
             merged.ranks = result.ranks ?? merged.ranks
@@ -380,8 +413,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             }
             data = next
             let settings = prefs
+            let clock = self.clock
             Task {
-                await StudyNotifications.plan(next, settings)
+                await StudyNotifications.plan(next, settings, clock: clock)
             }
         } catch { status = "Не удалось сохранить изменение" }
     }
@@ -393,7 +427,8 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             try database?.put(next, key: "preferences", owner: "system")
             prefs = next
             let snapshot = data
-            Task { await StudyNotifications.plan(snapshot, next) }
+            let clock = self.clock
+            Task { await StudyNotifications.plan(snapshot, next, clock: clock) }
         } catch { status = "Не удалось сохранить настройки" }
     }
 

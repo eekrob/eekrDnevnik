@@ -111,7 +111,7 @@ actor DnevnikClient {
             }
         }
         var schools = try await schoolsRaw?.compactMap { record in
-            record.identifier.isEmpty ? nil : Institution(id: record.identifier, name: record.text("fullName", "name"))
+            record.identifier.isEmpty ? nil : Institution(id: record.identifier, name: record.text("fullName", "name"), offsetSeconds: record.schoolOffsetSeconds)
         } ?? []
         var seen = Set<String>()
         groups = groups.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
@@ -138,6 +138,12 @@ actor DnevnikClient {
                        name: name.isEmpty ? "Дневник.ру" : name, groups: groups, schools: schools,
                        schoolId: first.flatMap { $0.schoolId.isEmpty ? nil : $0.schoolId } ?? (schools.count == 1 ? schools[0].id : ""),
                        groupId: first?.id ?? "")
+    }
+
+    func schoolOffset(_ schoolId: String, _ token: String) async throws -> Int? {
+        guard !schoolId.isEmpty else { return nil }
+        let raw = try await optional("Часовой пояс учебного заведения", "schools/\(schoolId)", token)
+        return raw.flatMap { responseRecord($0, keys: ["school"])?.schoolOffsetSeconds }
     }
 
     func schedule(_ account: Account, _ date: String, _ clock: StudyClock, _ token: String, cachedBells: Data? = nil) async throws
@@ -387,6 +393,10 @@ actor DnevnikClient {
 typealias Record = [String: Any]
 extension Dictionary where Key == String, Value == Any {
     var identifier: String { id("id_str", "id", "Id") }
+    var schoolOffsetSeconds: Int? {
+        guard let hours = Double(text("timeZone")), hours.isFinite, (-14...14).contains(hours) else { return nil }
+        return Int((hours * 3600).rounded())
+    }
     func id(_ values: String...) -> String {
         for key in values {
             if let child = self[key] as? Record, !child.identifier.isEmpty { return child.identifier }

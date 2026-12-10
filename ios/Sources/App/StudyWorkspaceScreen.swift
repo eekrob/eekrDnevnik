@@ -41,7 +41,7 @@ struct StudyWorkspaceScreen: View {
     }
 
     private var planner: some View {
-        let today = store.prefs.clock.day(Date())
+        let today = store.clock.day(Date())
         let visible = tasks.filter { !store.data.done.contains($0.id) }
             .sorted { ($0.date.isEmpty ? 1 : 0, $0.date, $0.id) < ($1.date.isEmpty ? 1 : 0, $1.date, $1.id) }
         return VStack(alignment: .leading, spacing: 10) {
@@ -112,7 +112,7 @@ struct StudyWorkspaceScreen: View {
     private var reminders: some View {
         VStack(alignment: .leading, spacing: 10) {
             EekrField(label: "О чём напомнить", value: $title)
-            DatePicker("Когда", selection: $deadline, in: Date.now...).environment(\.timeZone, store.prefs.clock.zone)
+            DatePicker("Когда", selection: $deadline, in: Date.now...).environment(\.timeZone, store.clock.zone)
             Button("Добавить напоминание") {
                 let reminder = StudyEntryItem(title: input, deadline: deadline)
                 mutate { $0.reminders.append(reminder) }

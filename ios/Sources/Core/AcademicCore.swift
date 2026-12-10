@@ -146,3 +146,16 @@ func gradeColorHex(_ value: String, custom: [String:String] = [:]) -> String {
     let key = defaultGradeColors[value] == nil ? "other" : value
     return custom[key].flatMap { $0.count == 6 && UInt32($0, radix: 16) != nil ? $0 : nil } ?? defaultGradeColors[key]!
 }
+
+func journalCSV(_ rows: [JournalRow]) -> String {
+    func quote(_ text: String) -> String {
+        let dangerous = text.first.map { "=+-@\t\r".contains($0) } ?? false
+        let cleaned = dangerous ? "'" + text : text
+        return "\"" + cleaned.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+    let table = rows.map { [$0.subject, $0.marks.map(\.value).joined(separator: " "),
+                            average($0.marks).map { String(format: "%.2f", $0) } ?? "",
+                            $0.finalMarks.map(\.value).joined(separator: " ")] }
+    return "\u{FEFF}" + ([["Предмет", "Оценки", "Средний (расчётный)", "Итог"]] + table)
+        .map { $0.map(quote).joined(separator: ";") }.joined(separator: "\r\n") + "\r\n"
+}

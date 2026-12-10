@@ -108,7 +108,6 @@ class DnevnikApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Notifications.prepare(this)
-        Notifications.schedulePeriodic(this)
     }
 }
 val Context.dnevnik get() = (applicationContext as DnevnikApp).store
@@ -155,6 +154,7 @@ class DnevnikStore(private val context: Context) {
         mutable.value = mutable.value.copy(ready = true, account = account, accounts = accounts, demo = demo, manual = manual,
             data = data, busy = false, status = if (account?.groupId?.isBlank() == true) "Дневник.ру не вернул доступную учебную группу" else "",
             diagnostic = api.diagnostics(), offline = false)
+        Notifications.schedulePeriodic(context, mutable.value)
     }
 
     suspend fun activate(id: String) = lock.withLock {
@@ -386,6 +386,7 @@ class DnevnikStore(private val context: Context) {
         if (next.biometric) Notifications.stopLive(context)
         else if (current.zoneId() != newState.zoneId()) Notifications.updateLive(context, newState)
         Notifications.plan(context, newState)
+        Notifications.schedulePeriodic(context, newState)
         DnevnikWidget().updateAllSafely(context)
     }
 
@@ -455,7 +456,7 @@ class DnevnikStore(private val context: Context) {
         val report = api.journal(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
         editData(account.cacheKey) {
             val previous = it.analytics[period.id] ?: PeriodAnalytics()
-            val next = it.copy(analytics = it.analytics + (period.id to previous.copy(marks = report.marks ?: previous.marks, final = report.final ?: previous.final)))
+            val next = it.copy(analytics = it.analytics + (period.id to previous.copy(marks = report.marks?.let { mergeGrades(previous.marks.orEmpty(), it) } ?: previous.marks, final = report.final ?: previous.final)))
             if (report.final != null) next.record(SyncSection.FINAL, System.currentTimeMillis(), 200) else next
         }
     }
@@ -467,7 +468,7 @@ class DnevnikStore(private val context: Context) {
         val analytics = api.analytics(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
         editData(account.cacheKey) { val previous = it.analytics[period.id] ?: PeriodAnalytics()
             var next = it.copy(analytics = it.analytics + (period.id to PeriodAnalytics(
-                analytics.marks ?: previous.marks, analytics.final ?: previous.final,
+                analytics.marks?.let { mergeGrades(previous.marks.orEmpty(), it) } ?: previous.marks, analytics.final ?: previous.final,
                 analytics.attendance ?: previous.attendance, analytics.ranks ?: previous.ranks)))
                 .record(SyncSection.ANALYTICS, System.currentTimeMillis(), 200)
             if (analytics.final != null) next = next.record(SyncSection.FINAL, System.currentTimeMillis(), 200)

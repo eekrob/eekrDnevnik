@@ -69,6 +69,10 @@ class MainActivity : FragmentActivity() {
             val state by dnevnik.state.collectAsStateWithLifecycle()
             val tab by route.collectAsStateWithLifecycle()
             val access by unlocked.collectAsStateWithLifecycle()
+            LaunchedEffect(state.prefs.biometric) {
+                if (state.prefs.biometric) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
             EekrTheme(state.prefs) {
                 Surface(Modifier.fillMaxSize(), color = Eekr.current.background) {
                     when {

@@ -1,6 +1,6 @@
 import Foundation
 
-struct Institution: Codable, Identifiable, Sendable { let id: String; let name: String }
+struct Institution: Codable, Identifiable, Sendable { let id: String; let name: String; var offsetSeconds: Int? = nil }
 struct StudyGroup: Codable, Identifiable, Sendable { let id: String; let name: String; let schoolId: String }
 struct Account: Codable, Identifiable, Sendable {
     let id: String
@@ -316,34 +316,15 @@ struct JournalRow: Identifiable {
     var id: String { subject }
 }
 
-func journalRows(_ marks: [Grade], _ final: [Grade] = []) -> [JournalRow] {
+func journalRows(_ marks: [Grade], _ final: [Grade] = [], subjects: [String] = []) -> [JournalRow] {
     let bySubject = Dictionary(grouping: marks, by: \.subject)
     let finalBySubject = Dictionary(grouping: final, by: \.subject)
-    return Set(bySubject.keys).union(finalBySubject.keys).sorted().map {
+    return Set(bySubject.keys).union(finalBySubject.keys).union(subjects).sorted().map {
         JournalRow(subject: $0, marks: (bySubject[$0] ?? []).sorted { $0.date < $1.date },
                    finalMarks: (finalBySubject[$0] ?? []).sorted { $0.date < $1.date })
     }
 }
 
-struct WidgetListPlan {
-    let capacity: Int
-    let rowHeight: Int
-    let detailed: Bool
-
-    init(height: Int, count: Int, header: Int, footer: Int, preferCompact: Bool) {
-        let available = max(0, height - header)
-        detailed = !preferCompact && count <= available / 34
-        rowHeight = detailed ? 34 : 20
-        let space = count > available / rowHeight ? available - footer : available
-        capacity = max(1, space / rowHeight)
-    }
-}
-
-func pageCount(_ count: Int, _ capacity: Int) -> Int { max(1, (count + capacity - 1) / capacity) }
-func pageOf<T>(_ list: [T], _ page: Int, _ capacity: Int) -> [T] {
-    let offset = min(max(0, page), pageCount(list.count, capacity) - 1) * capacity
-    return Array(list.dropFirst(offset).prefix(capacity))
-}
 enum OAuth {
     static let clientID = "b8006d75-70a9-4291-885c-13d8511bb2ae"
     static let callback = "eekrdnevnik://oauth/callback"

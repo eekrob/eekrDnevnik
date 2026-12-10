@@ -114,6 +114,16 @@ struct EventsScreen: View {
             (query.isEmpty || (event.title + " " + event.detail).localizedCaseInsensitiveContains(query))
         }.sorted { $0.pinned != $1.pinned ? $0.pinned : $0.detected > $1.detected }
     }
+    private func group(_ event: AcademicEvent) -> String {
+        if event.pinned { return "Закреплённые" }
+        let clock = store.clock
+        let day = clock.day(Date(timeIntervalSince1970: Double(event.detected) / 1000))
+        let today = clock.day(Date())
+        if day == today { return "Сегодня" }
+        if day == clock.shift(today, -1) { return "Вчера" }
+        if day >= clock.monday(today) { return "На этой неделе" }
+        return "Ранее · " + day
+    }
     private func modify(_ id: String, _ action: (inout AcademicEvent) -> Void) {
         store.edit { snapshot in
             if var events = snapshot.events, let index = events.firstIndex(where: { $0.id == id }) {
@@ -138,6 +148,9 @@ struct EventsScreen: View {
                 }.buttonStyle(EekrButtonStyle())
                 if visible.isEmpty { EekrEmpty(title: "Событий нет") }
                 ForEach(visible) { event in
+                    if visible.first(where: { group($0) == group(event) })?.id == event.id {
+                        EekrCaption(group(event))
+                    }
                     EekrCard {
                         Button {
                             modify(event.id) { $0.read = true }
@@ -147,13 +160,14 @@ struct EventsScreen: View {
                                 EekrCaption(event.category.label + (event.read ? "" : " · Новое"))
                                 Text(event.title).font(EekrType.brand(13))
                                 Text(event.detail)
-                                EekrCaption(Date(timeIntervalSince1970: Double(event.detected) / 1000).formatted(.dateTime.day().month().hour().minute().timeZoneFor(store.prefs.clock.zone)))
+                                EekrCaption(Date(timeIntervalSince1970: Double(event.detected) / 1000).formatted(.dateTime.day().month().hour().minute().timeZoneFor(store.clock.zone)))
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }.buttonStyle(.plain)
                         HStack {
                             Button(event.pinned ? "Открепить" : "Закрепить") { modify(event.id) { $0.pinned.toggle() } }
                             Spacer()
                             Button(event.archived ? "Вернуть" : "Архив") { modify(event.id) { $0.archived.toggle() } }
+                            Button("Удалить", role: .destructive) { store.edit { $0.events?.removeAll { $0.id == event.id } } }
                         }.font(.caption)
                     }
                 }

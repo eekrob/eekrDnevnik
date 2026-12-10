@@ -26,6 +26,7 @@ build="${EEKR_VERSION_CODE:-1}"
 args=(MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build")
 output="$base/out/ios/eekrDnevnik-unsigned.ipa"
 signed=false
+private_signing=false
 if [[ -n "${IOS_CERTIFICATE_P12_BASE64:-}${IOS_CERTIFICATE_PASSWORD:-}${IOS_APP_PROFILE_BASE64:-}" ]]; then
   : "${IOS_CERTIFICATE_P12_BASE64:?}" "${IOS_APP_PROFILE_BASE64:?}"
   printf '%s' "$IOS_CERTIFICATE_P12_BASE64" | base64 -D > "$temp/cert.p12"
@@ -88,6 +89,16 @@ PROFILE
   args+=(CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$team" EEKR_IOS_BUNDLE_ID="$bundle" EEKR_APP_PROFILE="$app_profile" CODE_SIGN_IDENTITY="$identity")
   signed=true
   output="$base/out/ios/eekrDnevnik.ipa"
+  if [[ "${GITHUB_ACTIONS:-}" == true ]] && python3 - "$temp/app.plist" <<'PROFILE_PRIVACY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    profile = plistlib.load(f)
+sys.exit(0 if profile.get("ProvisionedDevices") or profile.get("ProvisionsAllDevices") else 1)
+PROFILE_PRIVACY
+  then
+    echo "Personal or enterprise provisioning profile: public artifact will be unsigned."
+    private_signing=true
+  fi
 else
   args+=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO)
 fi
@@ -98,6 +109,12 @@ if $signed; then
   cp "$temp/export/eekrDnevnik.ipa" "$output"
   unzip -q "$output" -d "$temp/verified"
   codesign --verify --deep --strict "$temp/verified/Payload/eekrDnevnik.app"
+  if $private_signing; then
+    rm -f "$output"
+    unset IOS_CERTIFICATE_P12_BASE64 IOS_CERTIFICATE_PASSWORD IOS_APP_PROFILE_BASE64
+    bash "$base/scripts/ios-archive.sh"
+    exit 0
+  fi
 else
   mkdir -p "$temp/unsigned/Payload"
   ditto "$archive/Products/Applications/eekrDnevnik.app" "$temp/unsigned/Payload/eekrDnevnik.app"

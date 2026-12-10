@@ -107,7 +107,7 @@ struct AnalyticsScreen: View {
         defer { busy = false }
         do {
             if force || periods.isEmpty { try await store.loadPeriods() }
-            let today = store.prefs.clock.day(Date())
+            let today = store.clock.day(Date())
             if period == nil {
                 selected = (periods.filter { $0.start <= today && today <= $0.end }.last ?? periods.last)?.id ?? ""
             }

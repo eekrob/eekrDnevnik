@@ -210,10 +210,10 @@ fun average(grades: List<Grade>): Double? {
 
 data class JournalRow(val subject: String, val marks: List<Grade>, val finalMarks: List<Grade>)
 
-fun journalRows(marks: List<Grade>, final: List<Grade> = emptyList()): List<JournalRow> {
+fun journalRows(marks: List<Grade>, final: List<Grade> = emptyList(), subjects: List<String> = emptyList()): List<JournalRow> {
     val bySubject = marks.groupBy(Grade::subject)
     val finalBySubject = final.groupBy(Grade::subject)
-    return (bySubject.keys + finalBySubject.keys).sorted().map { subject ->
+    return (bySubject.keys + finalBySubject.keys + subjects).distinct().sorted().map { subject ->
         JournalRow(subject, bySubject[subject].orEmpty().sortedBy(Grade::date),
             finalBySubject[subject].orEmpty().sortedBy(Grade::date))
     }

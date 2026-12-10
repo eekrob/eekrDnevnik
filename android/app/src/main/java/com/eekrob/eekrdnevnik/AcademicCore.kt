@@ -94,3 +94,16 @@ fun gradeColorHex(value: String, custom: Map<String, String> = emptyMap()): Stri
     val key = if (value in defaultGradeColors) value else "other"
     return custom[key]?.takeIf { it.matches(Regex("[0-9a-fA-F]{6}")) } ?: defaultGradeColors.getValue(key)
 }
+
+fun journalCSV(rows: List<JournalRow>): String {
+    fun quote(text: String): String {
+        val cleaned = if (text.firstOrNull() in listOf('=', '+', '-', '@', '\t', '\r')) "'$text" else text
+        return "\"" + cleaned.replace("\"", "\"\"") + "\""
+    }
+    val table = listOf(listOf("Предмет", "Оценки", "Средний (расчётный)", "Итог")) + rows.map {
+        listOf(it.subject, it.marks.joinToString(" ") { grade -> grade.value },
+            average(it.marks)?.let { score -> "%.2f".format(java.util.Locale.ROOT, score) }.orEmpty(),
+            it.finalMarks.joinToString(" ") { grade -> grade.value })
+    }
+    return "\uFEFF" + table.joinToString("\r\n", postfix = "\r\n") { row -> row.joinToString(";", transform = ::quote) }
+}

@@ -16,7 +16,7 @@ import java.util.UUID
 
 object ScheduleExport {
     fun share(context: Context, lessons: List<Lesson>, pdf: Boolean) {
-        val file = prepare(context, lessons, pdf) ?: run {
+        val file = prepareText(context, "Расписание", lessons.map { lesson -> "${lesson.date} · №${lesson.number} · ${lesson.name}\n${lesson.details}" + if (lesson.cancelled) " · Отм." else "" }, pdf) ?: run {
             android.widget.Toast.makeText(context, "Не удалось подготовить расписание", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
@@ -74,7 +74,7 @@ object ScheduleExport {
             events.flatten() + "END:VCALENDAR").joinToString("\r\n", postfix = "\r\n", transform = ::fold)
     }
 
-    private fun prepare(context: Context, rows: List<Lesson>, pdf: Boolean): File? = runCatching {
+    internal fun prepareText(context: Context, heading: String, rows: List<String>, pdf: Boolean): File? = runCatching {
         val width = 660
         val pageHeight = 860
         val margin = 32
@@ -89,15 +89,13 @@ object ScheduleExport {
             typeface = Typeface.createFromAsset(context.assets, "Inter.ttf")
         }
         val cancelled = TextPaint(body).apply { color = Color.rgb(172, 48, 58) }
-        val layouts = rows.map { lesson ->
-            val line = "${lesson.date} · №${lesson.number} · ${lesson.name}\n${lesson.details}" +
-                if (lesson.cancelled) " · Отм." else ""
-            StaticLayout.Builder.obtain(line, 0, line.length, if (lesson.cancelled) cancelled else body, width - 2 * margin)
+        val layouts = rows.flatMap { it.chunked(700) }.map { line ->
+            StaticLayout.Builder.obtain(line, 0, line.length, if (heading == "Расписание" && line.endsWith(" · Отм.")) cancelled else body, width - 2 * margin)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).build()
         }
         fun header(canvas: Canvas) {
             canvas.drawColor(Color.WHITE)
-            canvas.drawText("eekrDnevnik · Расписание", margin.toFloat(), 49f, title)
+            canvas.drawText("eekrDnevnik · $heading", margin.toFloat(), 49f, title)
         }
         fun draw(canvas: Canvas, layout: StaticLayout, y: Int) {
             canvas.save()

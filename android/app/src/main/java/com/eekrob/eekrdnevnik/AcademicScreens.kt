@@ -115,6 +115,12 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
             (filter != "Непрочитанные" || !event.read) && (filter != "Закреплённые" || event.pinned) &&
             (query.isBlank() || (event.title + " " + event.detail).contains(query, true))
     }.sortedWith(compareByDescending<AcademicEvent> { it.pinned }.thenByDescending { it.detected })
+    fun group(event: AcademicEvent): String {
+        if (event.pinned) return "Закреплённые"
+        val today = java.time.LocalDate.now(state.zoneId())
+        val day = Instant.ofEpochMilli(event.detected).atZone(state.zoneId()).toLocalDate()
+        return when { day == today -> "Сегодня"; day == today.minusDays(1) -> "Вчера"; day >= monday(today) -> "На этой неделе"; else -> "Ранее · $day" }
+    }
     Pages {
         item { Text("Учебные события", style = MaterialTheme.typography.titleLarge) }
         item {
@@ -126,6 +132,7 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
         }
         if (rows.isEmpty()) item { EekrEmpty("Событий нет") }
         items(rows, key = AcademicEvent::id) { event ->
+            if (rows.firstOrNull { group(it) == group(event) }?.id == event.id) Caption(group(event), Eekr.current.accent)
             EekrCard {
                 Column(Modifier.fillMaxWidth().clickable { change(event.id) { it.copy(read = true) }; selected = event }) {
                     Caption(event.category.label + if (event.read) "" else " · Новое")
@@ -136,6 +143,7 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
                 Row {
                     TextButton({ change(event.id) { it.copy(pinned = !it.pinned) } }) { Text(if (event.pinned) "Открепить" else "Закрепить") }
                     TextButton({ change(event.id) { it.copy(archived = !it.archived) } }) { Text(if (event.archived) "Вернуть" else "Архив") }
+                    TextButton({ scope.launch { context.dnevnik.editData(owner) { it.copy(events = it.events.filterNot { item -> item.id == event.id }) } } }) { Text("Удалить") }
                 }
             }
         }

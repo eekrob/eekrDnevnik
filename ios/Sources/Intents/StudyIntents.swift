@@ -46,7 +46,7 @@ struct ReadStudyIntent: AppIntent {
             return .result(value: result.json(), dialog: IntentDialog("Открой eekrDnevnik для доступа к учебным данным"))
         }
         let snapshot = store.data
-        let clock = store.prefs.clock
+        let clock = store.clock
         let now = Date()
         let today = clock.day(now)
         let tomorrow = clock.shift(today, 1)

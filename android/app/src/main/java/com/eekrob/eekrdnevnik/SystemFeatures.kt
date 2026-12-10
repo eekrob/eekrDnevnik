@@ -181,11 +181,11 @@ object Notifications {
             manager.enqueueUniqueWork("study-reminder-$source-$kind-$id", ExistingWorkPolicy.REPLACE, request)
         }
         val lead = state.prefs.leadMinutes * 60L
-        state.data.lessons.filter { !it.cancelled && it.date in today.toString()..today.plusDays(3).toString() }.forEach { lesson ->
+        if (EventCategory.SCHEDULE in state.prefs.enabledEvents) state.data.lessons.filter { !it.cancelled && it.date in today.toString()..today.plusDays(3).toString() }.forEach { lesson ->
             enqueue(lesson.id, lesson.startAt(zone)?.minusSeconds(lead), "start")
             enqueue(lesson.id, lesson.endAt(zone)?.minusSeconds(lead), "end")
         }
-        state.data.tasks.filter { it.id !in state.data.done }.forEach { task ->
+        if (EventCategory.HOMEWORK in state.prefs.enabledEvents) state.data.tasks.filter { it.id !in state.data.done }.forEach { task ->
             val deadline = runCatching { LocalDate.parse(task.date).atTime(18, 0).atZone(zone).toInstant() }.getOrNull()
             enqueue(task.id, deadline, "homework")
         }
@@ -195,10 +195,17 @@ object Notifications {
         enqueue("timer", state.data.study.timerEnd?.let(Instant::ofEpochMilli), "timer")
     }
 
-    fun schedulePeriodic(context: Context) {
-        val work = PeriodicWorkRequestBuilder<SyncWorker>(30, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, work)
+    fun schedulePeriodic(context: Context, state: AppState) {
+        val manager = WorkManager.getInstance(context)
+        val mode = state.prefs.syncMode
+        if (state.account == null || mode in listOf("manual", "foreground")) {
+            manager.cancelUniqueWork(PERIODIC)
+            return
+        }
+        val work = PeriodicWorkRequestBuilder<SyncWorker>(if (mode == "economy") 120L else 30L, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(if (mode == "wifi") NetworkType.UNMETERED else NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(mode == "economy").build()).build()
+        manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, work)
     }
 
     fun refresh(context: Context) {

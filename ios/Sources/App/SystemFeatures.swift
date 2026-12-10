@@ -78,7 +78,7 @@ import UserNotifications
         center.removeAllDeliveredNotifications()
         center.removeAllPendingNotificationRequests()
     }
-    static func plan(_ snapshot: Snapshot, _ prefs: Preferences) async {
+    static func plan(_ snapshot: Snapshot, _ prefs: Preferences, clock: StudyClock) async {
         revision += 1
         let current = revision
         let center = UNUserNotificationCenter.current()
@@ -87,10 +87,10 @@ import UserNotifications
         center.removePendingNotificationRequests(withIdentifiers: old)
         guard prefs.notifications else { return }
         let now = Date()
-        let clock = prefs.clock
         let today = clock.day(now)
         var events = [(String, String, Date, String)]()
-        for lesson in snapshot.lessons where !lesson.cancelled && (today...clock.shift(today, 3)).contains(lesson.date) {
+        let enabled = prefs.enabledEvents ?? EventCategory.allCases
+        for lesson in snapshot.lessons where enabled.contains(.schedule) && !lesson.cancelled && (today...clock.shift(today, 3)).contains(lesson.date) {
             let delay = TimeInterval(prefs.leadMinutes * 60)
             if let start = lesson.startAt(clock)?.addingTimeInterval(-delay) {
                 events.append(("start-\(lesson.id)", "Скоро начало занятия", start, lesson.name))
@@ -99,7 +99,7 @@ import UserNotifications
                 events.append(("end-\(lesson.id)", "Скоро конец занятия", end, lesson.name))
             }
         }
-        for task in snapshot.tasks where !snapshot.done.contains(task.id) {
+        for task in snapshot.tasks where enabled.contains(.homework) && !snapshot.done.contains(task.id) {
             if let deadline = clock.at(task.date, "18:00") { events.append(("homework-\(task.id)", "Срок задания", deadline, task.subject)) }
         }
         if let study = snapshot.study {

@@ -1,6 +1,12 @@
 package com.eekrob.eekrdnevnik
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.core.content.FileProvider
+import android.content.Intent
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -19,7 +25,8 @@ import java.time.LocalDate
 
 @Composable
 fun JournalDialog(state: AppState, close: () -> Unit) {
-    val store = LocalContext.current.dnevnik
+    val context = LocalContext.current
+    val store = context.dnevnik
     val account = state.account?.cacheKey
     val periods = state.data.reportingPeriods
     var selected by remember(account) { mutableStateOf("") }
@@ -34,7 +41,18 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
         ?: periods.firstOrNull()
     val report = period?.let { state.data.analytics[it.id] }
     val marks = if (account == null) state.data.grades else report?.marks
-    val rows = remember(marks, report?.final) { journalRows(marks.orEmpty(), report?.final.orEmpty()) }
+    var query by remember { mutableStateOf("") }
+    var sorting by remember { mutableStateOf("По алфавиту") }
+    var compact by remember { mutableStateOf(false) }
+    val subjects = state.data.lessons.filter { period == null || it.date in period.start..period.end }.map(Lesson::name)
+    val rows = journalRows(marks.orEmpty(), report?.final.orEmpty(), subjects).filter { it.subject.contains(query, true) }.let { list ->
+        when (sorting) {
+            "По среднему" -> list.sortedByDescending { average(it.marks) ?: 0.0 }
+            "По количеству" -> list.sortedByDescending { it.marks.size }
+            else -> list
+        }
+    }
+    val scroll = rememberScrollState()
 
     LaunchedEffect(account, retry) {
         if (account != null && periods.isEmpty()) {
@@ -78,10 +96,23 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
                             Caption(message, Eekr.current.warning)
                             EekrButton("Повторить") { retry++ }
                         }
-                        if (rows.isNotEmpty()) Caption("Предмет · оценки по датам")
+                        if (rows.isNotEmpty()) {
+                            EekrField(query, { query = it }, "Поиск предмета")
+                            EekrMenu(sorting, listOf("По алфавиту", "По среднему", "По количеству"), { it }) { sorting = it }
+                            EekrToggle("Компактный журнал", compact) { compact = it }
+                            EekrMenu("Экспорт PNG / PDF / CSV", listOf("PNG","PDF","CSV"), { it }) { kind ->
+                                runCatching { shareJournal(context, rows, kind) }.onFailure { message = "Не удалось подготовить файл. Для большого журнала выбери PDF или CSV." }
+                            }
+                            Caption("Среднее расчётное · предметы из кэша")
+                            Row(Modifier.horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Caption("Предмет", Eekr.current.accent); Spacer(Modifier.width(42.dp))
+                                Box(Modifier.width(if (compact) 144.dp else 190.dp)) { Caption("Оценки") }
+                                Box(Modifier.width(68.dp)) { Caption("Средний") }; Box(Modifier.width(62.dp)) { Caption("Итог") }
+                            }
+                        }
                         else if (marks != null) Caption("Оценок за этот период пока нет")
                     }
-                    items(rows, key = JournalRow::subject) { row -> JournalGradeRow(row) { mark = it } }
+                    items(rows, key = JournalRow::subject) { row -> JournalGradeRow(row, state.prefs, compact, scroll) { mark = it } }
                 }
             }
         }
@@ -93,29 +124,43 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun JournalGradeRow(row: JournalRow, selectMark: (Grade) -> Unit) {
-    EekrCard {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.width(112.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(row.subject, style = MaterialTheme.typography.titleSmall)
-                average(row.marks)?.let { Caption("Средний ${formatAverage(it)}") }
-                if (row.finalMarks.isNotEmpty()) Caption("Итог " + row.finalMarks.joinToString(", ") { it.value }, Eekr.current.accent)
-            }
-            if (row.marks.isNotEmpty()) {
-                LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(row.marks) { grade ->
-                        TextButton(onClick = { selectMark(grade) },
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .semantics { contentDescription = journalGradeDetail(grade) },
-                            contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Text(grade.value, color = Eekr.current.accent)
-                        }
-                    }
+private fun JournalGradeRow(row: JournalRow, prefs: Preferences, compact: Boolean,
+                            scroll: androidx.compose.foundation.ScrollState, selectMark: (Grade) -> Unit) {
+    Row(Modifier.horizontalScroll(scroll).background(Eekr.current.surface, RoundedCornerShape(9.dp)).padding(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(row.subject, Modifier.width(112.dp), style = MaterialTheme.typography.titleSmall)
+        FlowRow(Modifier.width(if (compact) 144.dp else 190.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            row.marks.forEach { grade ->
+                TextButton(onClick = { selectMark(grade) },
+                    modifier = Modifier.sizeIn(minWidth = 36.dp, minHeight = 40.dp)
+                        .semantics { contentDescription = journalGradeDetail(grade) },
+                    contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(grade.value, color = gradeColor(grade, prefs))
                 }
             }
         }
+        Box(Modifier.width(68.dp)) { Caption(average(row.marks)?.let(::formatAverage) ?: "—") }
+        Box(Modifier.width(62.dp)) { Caption(row.finalMarks.joinToString(" / ") { it.value }, Eekr.current.accent) }
     }
+}
+
+private fun shareJournal(context: android.content.Context, rows: List<JournalRow>, kind: String) {
+    val file = if (kind == "CSV") {
+        val folder = context.cacheDir.resolve("schedule").apply { mkdirs() }
+        folder.resolve("eekr-${java.util.UUID.randomUUID()}.csv").apply { writeText(journalCSV(rows)) }
+    } else {
+        val lines = rows.map { row ->
+            row.subject + " · Средний (расчётный): " + (average(row.marks)?.let(::formatAverage) ?: "—") +
+                " · Итог: " + row.finalMarks.joinToString(", ") { it.value } + "\n" + row.marks.joinToString(" ") { it.value }
+        }
+        ScheduleExport.prepareText(context, "Журнал", lines, kind == "PDF") ?: error("Export failed")
+    }
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".export", file)
+    val mime = when (kind) { "CSV" -> "text/csv"; "PDF" -> "application/pdf"; else -> "image/png" }
+    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Журнал оценок"))
 }
 
 private fun journalGradeDetail(grade: Grade): String =

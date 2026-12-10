@@ -41,6 +41,8 @@ jobs:
       - name: Check shared theme contrast
         if: ${{ hashFiles('scripts/check-themes.py') != '' }}
         run: python3 scripts/check-themes.py
+      - name: Check platform contracts
+        run: python3 scripts/check-contracts.py
       - name: Test work with cached data and API fixtures
         working-directory: ios
         run: swift test
@@ -55,9 +57,9 @@ jobs:
           ditto -c -k --keepParent "$RUNNER_TEMP/eekr-sim/Build/Products/Debug-iphonesimulator/eekrDnevnik.app" ../out/ios/eekrDnevnik-simulator.zip
       - name: Archive and export IPA
         env:
-          IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
+          IOS_CERTIFICATE_P12_BASE64: ${{ github.event_name != 'pull_request' && secrets.IOS_CERTIFICATE_P12_BASE64 || '' }}
+          IOS_CERTIFICATE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.IOS_CERTIFICATE_PASSWORD || '' }}
+          IOS_APP_PROFILE_BASE64: ${{ github.event_name != 'pull_request' && secrets.IOS_APP_PROFILE_BASE64 || '' }}
           IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'release-testing' }}
         run: bash scripts/ios-archive.sh
       - name: Upload iOS packages

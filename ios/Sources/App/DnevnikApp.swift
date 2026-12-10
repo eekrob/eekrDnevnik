@@ -1,7 +1,9 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main @MainActor struct DnevnikApp: App {
+    @UIApplicationDelegateAdaptor(NotificationDelegate.self) private var notificationDelegate
     @StateObject private var store = DnevnikStore.shared
     @StateObject private var login = LoginBrowser()
     @Environment(\.scenePhase) private var scenePhase
@@ -98,7 +100,7 @@ struct RootScreen: View {
                             Spacer(minLength: 6)
                             Button { searching = true } label: { Image(systemName: "magnifyingglass") }
                                 .buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Поиск")
-                            Button { showEvents = true } label: {
+                            Button { store.focusedEvent = nil; showEvents = true } label: {
                                 let unread = (store.data.events ?? []).filter { !$0.read && !$0.archived }.count
                                 Label(unread > 0 ? String(unread) : "", systemImage: "bell").labelStyle(.titleAndIcon)
                             }.buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Учебные события")
@@ -144,7 +146,16 @@ struct RootScreen: View {
         .tint(palette.accent)
         .preferredColorScheme(scheme)
         .sheet(isPresented: $searching) { GlobalSearchScreen(store: store) }
-        .sheet(isPresented: $showEvents) { EventsScreen(store: store) }
+        .sheet(isPresented: $showEvents, onDismiss: { store.focusedEvent = nil }) { EventsScreen(store: store, initialEvent: store.focusedEvent) }
+        .onChange(of: store.focusedEvent, initial: true) { _, value in
+            if value != nil && (!store.prefs.biometric || unlocked) { showEvents = true }
+        }
+        .onChange(of: unlocked) { _, value in if value && store.focusedEvent != nil { showEvents = true } }
+        .overlay {
+            if phase != .active && store.prefs.biometric {
+                palette.background.ignoresSafeArea().overlay(Image(systemName: "lock.shield").font(.largeTitle))
+            }
+        }
         .onChange(of: phase) { _, value in if value == .background { unlocked = false } }
     }
 
@@ -317,7 +328,7 @@ struct Dashboard: View {
     @State private var showEvents = false
     var body: some View {
         let snapshot = store.data
-        let clock = store.prefs.clock
+        let clock = store.clock
         ScreenPages {
             EekrCaption(Date().formatted(.dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "ru_RU")).timeZoneFor(clock.zone)))
             Text("Главная").font(EekrType.brand(24, .title))
@@ -402,5 +413,21 @@ extension Date.FormatStyle {
         var value = self
         value.timeZone = zone
         return value
+    }
+}
+
+
+final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = response.notification.request.content.userInfo["eventId"] as? String
+        Task { @MainActor in
+            if let id { DnevnikStore.shared.focusedEvent = id }
+        }
+        completionHandler()
     }
 }

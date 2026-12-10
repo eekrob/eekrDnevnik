@@ -14,7 +14,7 @@ struct GradesScreen: View {
     @State private var showAnalytics = false
     @State private var showJournal = false
     private var rows: [Grade] {
-        let clock = store.prefs.clock
+        let clock = store.clock
         let from = clock.shift(clock.day(Date()), 1 - span)
         return store.data.grades.filter { (subject == "Все предметы" || $0.subject == subject) &&
             ($0.date.isEmpty ? span == 30 : String($0.date.prefix(10)) >= from) }
@@ -145,7 +145,7 @@ struct HomeworkScreen: View {
         .sheet(isPresented: $showingStudy) { StudyWorkspaceScreen(store: store) }
         .sheet(isPresented: $showingFiles) { StudyFilesScreen(owner: fileOwner, downloads: store.downloads) }
         .sheet(isPresented: $showingEditor) {
-            HomeworkEditor(store: store, date: store.prefs.clock.day(Date()))
+            HomeworkEditor(store: store, date: store.clock.day(Date()))
         }
     }
 }
@@ -170,7 +170,7 @@ struct HomeworkEditor: View {
                     store.edit { $0.localTasks.append(task) }
                     dismiss()
                 }.buttonStyle(EekrButtonStyle(emphasized: true))
-                .disabled(subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.prefs.clock.at(due, "12:00") == nil)
+                .disabled(subject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.clock.at(due, "12:00") == nil)
             }
             .navigationTitle("Личное задание").toolbar { Button("Закрыть") { dismiss() } }
         }
@@ -242,6 +242,7 @@ struct SettingsScreen: View {
                         }
                     }
                 }.disabled(account.schools.isEmpty)
+                Button("Повторная авторизация") { linking.toggle() }.buttonStyle(EekrButtonStyle())
                 Button("Удалить аккаунт с устройства", role: .destructive) { signingOut = true }.buttonStyle(EekrButtonStyle(destructive: true))
             }
             ForEach(store.accounts.filter { $0.id != store.account?.id }) { account in

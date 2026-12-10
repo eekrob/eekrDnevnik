@@ -15,7 +15,7 @@ struct ScheduleScreen: View {
     @State private var export: URL?
     @State private var calendarMessage = ""
     @State private var batchCalendar = false
-    private var clock: StudyClock { store.prefs.clock }
+    private var clock: StudyClock { store.clock }
     private var start: String {
         let day = clock.day(date)
         switch scope {
@@ -125,54 +125,7 @@ struct ScheduleScreen: View {
         "\(lesson.date) · №\(lesson.number) · \(lesson.name) · \(lesson.details)" + (lesson.cancelled ? " · Отм." : "")
     }
     @MainActor private func makeExport(_ rows: [Lesson], pdf: Bool) -> URL? {
-        let lines = rows.map(exportLine)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("eekr-\(UUID().uuidString)." + (pdf ? "pdf" : "png"))
-        let font = UIFont.systemFont(ofSize: 16)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 3
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.darkText, .paragraphStyle: paragraph]
-        let page = CGRect(x: 0, y: 0, width: 680, height: 840)
-        let textWidth = page.width - 72
-        let entries = lines.map { NSAttributedString(string: $0, attributes: attributes) }
-        let heights = entries.map { ceil($0.boundingRect(with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
-                                                         options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height) + 9 }
-        func drawHeader() {
-            ("eekrDnevnik · Расписание" as NSString).draw(at: CGPoint(x: 36, y: 26), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 22), .foregroundColor: UIColor.darkText])
-        }
-        do {
-            if pdf {
-                let renderer = UIGraphicsPDFRenderer(bounds: page)
-                try renderer.writePDF(to: url) { context in
-                    context.beginPage()
-                    drawHeader()
-                    var y: CGFloat = 76
-                    for index in entries.indices {
-                        let height = heights[index]
-                        if y + height > page.height - 32 { context.beginPage(); drawHeader(); y = 76 }
-                        entries[index].draw(in: CGRect(x: 36, y: y, width: textWidth, height: height))
-                        y += height
-                    }
-                }
-            } else {
-                let height = max(160, 100 + heights.reduce(0, +))
-                guard height < 14_000 else { return nil }
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = 1
-                let renderer = UIGraphicsImageRenderer(size: CGSize(width: page.width, height: height), format: format)
-                let bytes = renderer.pngData { context in
-                    UIColor.white.setFill()
-                    context.fill(CGRect(x: 0, y: 0, width: page.width, height: height))
-                    drawHeader()
-                    var y: CGFloat = 76
-                    for index in entries.indices {
-                        entries[index].draw(in: CGRect(x: 36, y: y, width: textWidth, height: heights[index]))
-                        y += heights[index]
-                    }
-                }
-                try bytes.write(to: url, options: [.atomic, .completeFileProtection])
-            }
-            return url
-        } catch { return nil }
+        makeStudyExport(title: "Расписание", lines: rows.map(exportLine), pdf: pdf)
     }
 }
 
@@ -217,7 +170,7 @@ struct LessonDetails: View {
                 }.buttonStyle(EekrButtonStyle(emphasized: true))
                 if !lesson.cancelled && !lesson.start.isEmpty && !lesson.end.isEmpty {
                     Button("Добавить в календарь") { Task {
-                        do { try await CalendarExport.save(lesson, store.prefs.clock); message = "Сохранено в календарь" }
+                        do { try await CalendarExport.save(lesson, store.clock); message = "Сохранено в календарь" }
                         catch { message = error.localizedDescription }
                     } }.buttonStyle(EekrButtonStyle())
                 }
@@ -266,7 +219,7 @@ struct LessonEditor: View {
         _room = State(initialValue: original?.room ?? "")
     }
     private var valid: Bool {
-        guard let s = store.prefs.clock.at(date, start), let e = store.prefs.clock.at(date, end) else { return false }
+        guard let s = store.clock.at(date, start), let e = store.clock.at(date, end) else { return false }
         return s < e && start.count == 5 && end.count == 5 && (Int(number) ?? 0) > 0 && !title.trimmingCharacters(in: .whitespaces).isEmpty
     }
     var body: some View {
@@ -290,7 +243,7 @@ struct LessonEditor: View {
 }
 
 @MainActor private func saveLesson(_ lesson: Lesson, _ store: DnevnikStore) {
-    let key = store.prefs.clock.monday(lesson.date)
+    let key = store.clock.monday(lesson.date)
     store.edit { data in
         let previous = data.weeks[key]?.rows ?? []
         let rows = (previous.filter { $0.id != lesson.id } + [lesson]).sorted(by: lessonOrder)

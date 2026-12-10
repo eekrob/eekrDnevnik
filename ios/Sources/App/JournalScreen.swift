@@ -4,16 +4,21 @@ struct JournalScreen: View {
     @ObservedObject var store: DnevnikStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.eekr) private var palette
-    @ScaledMetric(relativeTo: .body) private var subjectWidth = 112.0
     @State private var selected = ""
     @State private var retry = 0
     @State private var busy = true
     @State private var message = ""
     @State private var mark: Grade?
+    @State private var sorting = "По алфавиту"
+    @State private var query = ""
+    @State private var compact = false
+    @State private var export: URL?
+    @State private var exportError = ""
+
 
     private var periods: [ReportingPeriod] { store.data.reportingPeriods ?? [] }
     private var period: ReportingPeriod? {
-        let today = store.prefs.clock.day(Date())
+        let today = store.clock.day(Date())
         return periods.first { $0.id == selected }
             ?? periods.last { $0.start <= today && today <= $0.end }
             ?? periods.last { $0.start <= today }
@@ -23,7 +28,12 @@ struct JournalScreen: View {
     var body: some View {
         let report = period.flatMap { store.data.analytics?[$0.id] }
         let marks = store.account == nil ? store.data.grades : report?.marks
-        let rows = journalRows(marks ?? [], report?.final ?? [])
+        let subjects = store.data.lessons.filter { lesson in period.map { $0.start <= lesson.date && lesson.date <= $0.end } ?? true }.map(\.name)
+        let rows = journalRows(marks ?? [], report?.final ?? [], subjects: subjects).filter { query.isEmpty || $0.subject.localizedCaseInsensitiveContains(query) }.sorted { a, b in
+            if sorting == "По среднему" { return (average(a.marks) ?? 0) > (average(b.marks) ?? 0) }
+            if sorting == "По количеству" { return a.marks.count > b.marks.count }
+            return a.subject < b.subject
+        }
         NavigationStack {
             ScreenPages {
                 if store.account == nil {
@@ -42,8 +52,28 @@ struct JournalScreen: View {
                 if marks != nil || !rows.isEmpty {
                     if rows.isEmpty { Text("Оценок за этот период пока нет") }
                     else {
-                        EekrCaption("Предмет · оценки по датам")
-                        ForEach(rows) { row in journalRow(row) }
+                        EekrField(label: "Поиск предмета", value: $query)
+                        EekrMenu("Сортировка", value: sorting) {
+                            ForEach(["По алфавиту", "По среднему", "По количеству"], id: \.self) { key in Button(key) { sorting = key } }
+                        }
+                        Toggle("Компактный журнал", isOn: $compact)
+                        EekrMenu("Экспорт", value: "PNG / PDF / CSV") {
+                            ForEach(["PNG", "PDF", "CSV"], id: \.self) { kind in Button(kind) { prepare(rows, kind: kind) } }
+                        }
+                        if let export { ShareLink(item: export) { Label("Поделиться " + export.pathExtension.uppercased(), systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle()) }
+                        if !exportError.isEmpty { EekrCaption(exportError, tone: palette.warning) }
+                        EekrCaption("Среднее расчётное · итог отдельно · предметы из кэша")
+                        ScrollView(.horizontal) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack(spacing: 8) {
+                                    Text("Предмет").frame(width: 112, alignment: .leading)
+                                    Text("Оценки").frame(width: compact ? 144 : 190, alignment: .leading)
+                                    Text("Средний").frame(width: 68)
+                                    Text("Итог").frame(width: 62)
+                                }.font(.caption.bold()).padding(8).background(palette.surface)
+                                ForEach(rows) { row in journalRow(row) }
+                            }.fixedSize(horizontal: true, vertical: false)
+                        }
                     }
                 }
             }
@@ -64,35 +94,36 @@ struct JournalScreen: View {
     }
 
     private func journalRow(_ row: JournalRow) -> some View {
-        EekrCard {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(row.subject).font(EekrType.brand(12)).fixedSize(horizontal: false, vertical: true)
-                    if let score = average(row.marks) { EekrCaption("Средний \(formattedAverage(score))") }
-                    if !row.finalMarks.isEmpty {
-                        EekrCaption("Итог " + row.finalMarks.map(\.value).joined(separator: ", "), tone: palette.accent)
-                    }
+        HStack(alignment: .top, spacing: 8) {
+            Text(row.subject).font(EekrType.brand(12)).frame(width: 112, alignment: .leading)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 35 : 42), spacing: 4)], spacing: 4) {
+                ForEach(row.marks) { grade in
+                    let tone = Color(eekrHex: gradeColorHex(grade.value, custom: store.prefs.gradeColors ?? [:]))
+                    Button { mark = grade } label: {
+                        Text(grade.value).font(.caption.monospacedDigit().bold())
+                            .foregroundStyle(tone).frame(maxWidth: .infinity, minHeight: 36)
+                            .background(tone.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                    }.buttonStyle(.plain).accessibilityLabel(detail(grade))
                 }
-                .frame(width: min(subjectWidth, 144), alignment: .leading)
-                if !row.marks.isEmpty {
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 4) {
-                            ForEach(row.marks) { grade in
-                                Button { mark = grade } label: {
-                                    Text(grade.value)
-                                        .font(.body.monospacedDigit().bold()).fixedSize()
-                                        .padding(.horizontal, 8)
-                                        .frame(minWidth: 44, minHeight: 44)
-                                        .background(palette.accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(detail(grade))
-                            }
-                        }
-                    }
-                }
+            }.frame(width: compact ? 144 : 190)
+            Text(average(row.marks).map(formattedAverage) ?? "—").font(.caption).frame(width: 68)
+            Text(row.finalMarks.map(\.value).joined(separator: " / ")).font(.caption.bold()).foregroundStyle(palette.accent).frame(width: 62)
+        }.padding(8).background(palette.surface, in: RoundedRectangle(cornerRadius: 9))
+    }
+    @MainActor private func prepare(_ rows: [JournalRow], kind: String) {
+        export = nil
+        exportError = ""
+        if kind == "CSV" {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("eekr-\(UUID().uuidString).csv")
+            do { try Data(journalCSV(rows).utf8).write(to: file, options: [.atomic, .completeFileProtection]); export = file }
+            catch { exportError = "Не удалось сохранить CSV" }
+        } else {
+            let lines = rows.map { row in
+                row.subject + " · Средний (расчётный): " + (average(row.marks).map(formattedAverage) ?? "—") +
+                " · Итог: " + row.finalMarks.map(\.value).joined(separator: ", ") + "\n" + row.marks.map(\.value).joined(separator: " ")
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            export = makeStudyExport(title: "Журнал", lines: lines, pdf: kind == "PDF")
+            if export == nil { exportError = "Не удалось создать файл. Для большого журнала выбери PDF или CSV." }
         }
     }
 
