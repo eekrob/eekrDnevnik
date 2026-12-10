@@ -24,7 +24,7 @@ private func retryAfterSeconds(_ header: String?) -> Int? {
     if let seconds = Int(header.trimmingCharacters(in: .whitespacesAndNewlines)) { return max(0, seconds) }
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = .gmt
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)!
     formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
     return formatter.date(from: header).map { max(0, Int(ceil($0.timeIntervalSinceNow))) }
 }
@@ -269,7 +269,7 @@ actor DnevnikClient {
             do {
                 if let source = try await optionalRows("Предметы для оценок", "edu-groups/\(account.groupId)/lessons/\(begin)/\(date)T23:59:59", token, keys: ["lessons"]) {
                     for item in source {
-                        if let lesson = try? normalizeLesson(item, [:], [], StudyClock(zone: .gmt)) { known[lesson.id] = lesson }
+                        if let lesson = try? normalizeLesson(item, [:], [], StudyClock(zone: TimeZone(secondsFromGMT: 0)!)) { known[lesson.id] = lesson }
                     }
                 }
             } catch let failure as ApiFailure where failure.status != 401 {}

@@ -53,6 +53,21 @@ class AcademicCoreTest {
         assertEquals(at("2026-09-08T07:00"), NotificationEngine.quietEnd(at("2026-09-07T23:45"), zone, 22, 7))
         assertNull(NotificationEngine.quietEnd(at("2026-09-08T12:00"), zone, 22, 7))
     }
+    @Test fun notificationTypesAndLessonBoundaries() {
+        val zone = ZoneId.of("Asia/Omsk")
+        val lessons = listOf(Lesson("1", "2026-09-07", 1, "A", "08:30", "10:00"),
+            Lesson("2", "2026-09-07", 2, "B", "10:15", "11:45"),
+            Lesson("3", "2026-09-07", 3, "C", "12:00", "13:30", cancelled = true))
+        val notices = lessonNotices(lessons, zone, 15)
+        assertEquals(10, notices.size)
+        assertEquals(LocalDateTime.parse("2026-09-07T10:00").atZone(zone).toInstant(),
+            notices.first { it.kind == "break-start" }.at)
+        assertFalse(notices.any { it.id == "3" })
+        val prefs = Preferences(disabledNoticeTypes = listOf("cancel"))
+        assertFalse(prefs.allowsNotice(AcademicEvent("1", EventCategory.SCHEDULE, "1", "Отмена", "", 0)))
+        assertTrue(prefs.allowsNotice("room", EventCategory.SCHEDULE))
+        assertFalse(prefs.copy(enabledEvents = listOf(EventCategory.GRADES)).allowsNotice("start", EventCategory.SCHEDULE))
+    }
     @Test fun portableEncryptedBackup() {
         val fixture = javaClass.getResource("/study-backup.json")!!.readText()
         val password = "fixture-demo-passphrase"

@@ -10,6 +10,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -229,10 +230,10 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
         EekrMenu("История · ${prefs.historyDays} дней", listOf(7, 30, 90, 180, 365), { "$it дней" }) { days -> change { it.copy(historyDays = days) } }
         EekrMenu("Профиль уведомлений", listOf("Все", "Только расписание", "Только успеваемость", "Только важное", "Тихий режим"), { it }) { profile ->
             change { p -> when (profile) {
-                "Все" -> p.copy(enabledEvents = EventCategory.entries, quiet = false)
-                "Только расписание" -> p.copy(enabledEvents = listOf(EventCategory.SCHEDULE), quiet = false)
-                "Только успеваемость" -> p.copy(enabledEvents = listOf(EventCategory.GRADES), quiet = false)
-                "Только важное" -> p.copy(enabledEvents = listOf(EventCategory.SCHEDULE, EventCategory.SYSTEM), quiet = false)
+                "Все" -> p.copy(enabledEvents = EventCategory.entries, disabledNoticeTypes = emptyList(), quiet = false)
+                "Только расписание" -> p.copy(enabledEvents = listOf(EventCategory.SCHEDULE), disabledNoticeTypes = emptyList(), quiet = false)
+                "Только успеваемость" -> p.copy(enabledEvents = listOf(EventCategory.GRADES), disabledNoticeTypes = emptyList(), quiet = false)
+                "Только важное" -> p.copy(enabledEvents = listOf(EventCategory.SCHEDULE, EventCategory.SYSTEM), disabledNoticeTypes = listOf("start","end","lesson-start","lesson-end","break-start","break-end","restore","topic"), quiet = false)
                 else -> p.copy(quiet = true)
             } }
         }
@@ -249,6 +250,16 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
         EventCategory.entries.forEach { category ->
             EekrToggle("Уведомлять · ${category.label}", category in prefs.enabledEvents) { enabled ->
                 change { it.copy(enabledEvents = if (enabled) (it.enabledEvents + category).distinct() else it.enabledEvents - category) }
+            }
+        }
+        var typeSettings by rememberSaveable { mutableStateOf(false) }
+        EekrButton(if (typeSettings) "Скрыть типы уведомлений" else "Отдельные типы уведомлений") { typeSettings = !typeSettings }
+        if (typeSettings) EventCategory.entries.filter { it in prefs.enabledEvents }.forEach { category ->
+            Caption(category.label)
+            noticeTypes.filter { it.category == category }.forEach { type ->
+                EekrToggle(type.label, type.id !in prefs.disabledNoticeTypes) { enabled ->
+                    change { it.copy(disabledNoticeTypes = if (enabled) it.disabledNoticeTypes - type.id else (it.disabledNoticeTypes + type.id).distinct()) }
+                }
             }
         }
         EekrToggle("Скрывать детали уведомлений", prefs.hideEventDetails) { value -> change { it.copy(hideEventDetails = value) } }

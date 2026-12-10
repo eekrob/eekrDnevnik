@@ -98,7 +98,7 @@ object Notifications {
     fun events(context: Context, events: List<AcademicEvent>, state: AppState) {
         val prefs = state.prefs
         if (!prefs.notifications || prefs.quiet) return
-        val allowed = events.filter { it.category in prefs.enabledEvents }
+        val allowed = events.filter { prefs.allowsNotice(it) }
         val grades = allowed.filter { it.category == EventCategory.GRADES }
         val grouped = if (prefs.groupGradeNotifications && grades.size > 1) grades else emptyList()
         val notices = allowed.filter { it !in grouped }.map { listOf(it) } + if (grouped.isEmpty()) emptyList() else grouped.chunked(40)
@@ -200,19 +200,17 @@ object Notifications {
                 .setInputData(workDataOf("owner" to source, "id" to id, "kind" to kind, "at" to at.toEpochMilli())).build()
             manager.enqueueUniqueWork("study-reminder-$source-$kind-$id", ExistingWorkPolicy.REPLACE, request)
         }
-        val lead = state.prefs.leadMinutes * 60L
-        if (EventCategory.SCHEDULE in state.prefs.enabledEvents) state.data.lessons.filter { !it.cancelled && it.date in today.toString()..today.plusDays(3).toString() }.forEach { lesson ->
-            enqueue(lesson.id, lesson.startAt(zone)?.minusSeconds(lead), "start")
-            enqueue(lesson.id, lesson.endAt(zone)?.minusSeconds(lead), "end")
-        }
-        if (EventCategory.HOMEWORK in state.prefs.enabledEvents) state.data.tasks.filter { it.id !in state.data.done }.forEach { task ->
+        val schedule = state.data.lessons.filter { it.date in today.minusDays(1).toString()..today.plusDays(3).toString() }
+        lessonNotices(schedule, zone, state.prefs.leadMinutes).filter { state.prefs.allowsNotice(it.kind, EventCategory.SCHEDULE) }
+            .forEach { enqueue(it.id, it.at, it.kind) }
+        if (state.prefs.allowsNotice("homework", EventCategory.HOMEWORK)) state.data.tasks.filter { it.id !in state.data.done }.forEach { task ->
             val deadline = runCatching { LocalDate.parse(task.date).atTime(23, 59).atZone(zone).toInstant().minusSeconds(state.prefs.homeworkLead.coerceIn(1, 1440) * 60L) }.getOrNull()
             enqueue(task.id, deadline, "homework")
         }
-        state.data.study.reminders.forEach { reminder ->
+        if (state.prefs.allowsNotice("personal", EventCategory.HOMEWORK)) state.data.study.reminders.forEach { reminder ->
             enqueue(reminder.id, reminder.deadline?.let(Instant::ofEpochMilli), "personal")
         }
-        enqueue("timer", state.data.study.timerEnd?.let(Instant::ofEpochMilli), "timer")
+        if (state.prefs.allowsNotice("timer", EventCategory.SYSTEM)) enqueue("timer", state.data.study.timerEnd?.let(Instant::ofEpochMilli), "timer")
         if (state.prefs.dailySummary) enqueue("daily", nextSummary(now, zone, state.prefs.summaryHour, false), "summary")
         if (state.prefs.weeklySummary) enqueue("weekly", nextSummary(now, zone, state.prefs.summaryHour, true), "summary")
     }
@@ -269,23 +267,27 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
             val count = state.data.events.count { !it.read && !it.archived && it.detected >= at - period }
             if (count > 0) Notifications.notice(applicationContext, "summary-$id".hashCode(), if (weekly) "Недельная сводка" else "Учебная сводка", "Непрочитанных событий: $count", "events", silent)
         } else if (kind == "homework") {
+            if (!state.prefs.allowsNotice("homework", EventCategory.HOMEWORK)) return Result.success()
             state.data.tasks.firstOrNull { it.id == id && it.id !in state.data.done }?.let {
                 Notifications.notice(applicationContext, "due-$id".hashCode(), "Напоминание о задании", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.subject, "homework", silent)
             }
         } else if (kind == "personal") {
+            if (!state.prefs.allowsNotice("personal", EventCategory.HOMEWORK)) return Result.success()
             state.data.study.reminders.firstOrNull { it.id == id && it.deadline == at }?.let {
                 Notifications.notice(applicationContext, "personal-$id".hashCode(), "Учебное напоминание", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.title, "homework", silent)
             }
         } else if (kind == "timer") {
+            if (!state.prefs.allowsNotice("timer", EventCategory.SYSTEM)) return Result.success()
             if (state.data.study.timerEnd == at) Notifications.notice(applicationContext, "homework-timer".hashCode(),
                 "Таймер задания", "Время вышло", "homework", silent)
         } else {
-            val lesson = state.data.lessons.firstOrNull { it.id == id && !it.cancelled } ?: return Result.success()
-            val zone = state.zoneId()
-            val desired = if (kind == "start") lesson.startAt(zone) else lesson.endAt(zone)
-            if (desired != null && desired.minusSeconds(state.prefs.leadMinutes * 60L).toEpochMilli() == at && desired.isAfter(Instant.now()))
-                Notifications.notice(applicationContext, "$kind-$id".hashCode(),
-                    if (kind == "start") "Скоро начало занятия" else "Скоро конец занятия", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else lesson.name, "schedule", silent)
+            if (kind == null || !state.prefs.allowsNotice(kind, EventCategory.SCHEDULE)) return Result.success()
+            val notice = lessonNotices(state.data.lessons, state.zoneId(), state.prefs.leadMinutes)
+                .firstOrNull { it.id == id && it.kind == kind && it.at.toEpochMilli() == at } ?: return Result.success()
+            if (System.currentTimeMillis() - at <= 5 * 60_000L)
+                Notifications.notice(applicationContext, "$kind-$id".hashCode(), notice.title,
+                    if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else notice.detail, "schedule", silent)
+
         }
         return Result.success()
     }
@@ -304,7 +306,7 @@ class AcademicNoticeWorker(context: Context, params: WorkerParameters) : Corouti
         val state = applicationContext.dnevnik.state.first { it.ready }
         if (state.account?.cacheKey != inputData.getString("owner") || !state.prefs.notifications || state.prefs.quiet) return Result.success()
         val ids = inputData.getStringArray("ids").orEmpty().toSet()
-        val events = state.data.events.filter { it.id in ids && !it.archived && !it.read && it.category in state.prefs.enabledEvents }
+        val events = state.data.events.filter { it.id in ids && !it.archived && !it.read && state.prefs.allowsNotice(it) }
         if (NotificationEngine.quietEnd(Instant.now(), state.zoneId(), state.prefs.quietStart, state.prefs.quietEnd) == null) {
             Notifications.postAcademic(applicationContext, events, state.prefs)
         }

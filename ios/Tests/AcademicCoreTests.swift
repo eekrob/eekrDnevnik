@@ -57,6 +57,25 @@ final class AcademicCoreTests: XCTestCase {
         XCTAssertEqual(NotificationEngine.quietEnd(now: now, clock: clock, start: 22, end: 7), clock.at("2026-09-08", "07:00"))
         XCTAssertNil(NotificationEngine.quietEnd(now: try XCTUnwrap(clock.at("2026-09-08", "12:00")), clock: clock, start: 22, end: 7))
     }
+    func testNotificationTypesAndLessonBoundaries() throws {
+        let clock = StudyClock(zone: TimeZone(identifier: "Asia/Omsk")!)
+        let lessons = [
+            Lesson(id: "1", date: "2026-09-07", number: 1, name: "A", start: "08:30", end: "10:00"),
+            Lesson(id: "2", date: "2026-09-07", number: 2, name: "B", start: "10:15", end: "11:45"),
+            Lesson(id: "3", date: "2026-09-07", number: 3, name: "C", start: "12:00", end: "13:30", cancelled: true)
+        ]
+        let notices = lessonNotices(lessons, clock: clock, lead: 15)
+        XCTAssertEqual(notices.count, 10)
+        XCTAssertEqual(notices.first { $0.kind == "break-start" }?.at, clock.at("2026-09-07", "10:00"))
+        XCTAssertFalse(notices.contains { $0.id == "3" })
+        var prefs = Preferences()
+        prefs.disabledNoticeTypes = ["cancel"]
+        let event = AcademicEvent(id: "1", category: .schedule, objectId: "1", title: "Отмена", detail: "", detected: 0)
+        XCTAssertFalse(prefs.allowsNotice(event))
+        XCTAssertTrue(prefs.allowsNotice("room", category: .schedule))
+        prefs.enabledEvents = [.grades]
+        XCTAssertFalse(prefs.allowsNotice("start", category: .schedule))
+    }
     func testPortableEncryptedBackup() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fixture = try Data(contentsOf: root.appendingPathComponent("shared/fixtures/study-backup.json"))

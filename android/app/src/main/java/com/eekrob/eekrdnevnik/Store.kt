@@ -442,7 +442,7 @@ class DnevnikStore(private val context: Context) {
         else if (current.zoneId() != newState.zoneId()) Notifications.updateLive(context, newState)
         fun notificationKey(value: Preferences) = listOf(value.notifications, value.quiet, value.biometric, value.zone, value.leadMinutes,
             value.enabledEvents, value.hideEventDetails, value.quietStart, value.quietEnd, value.groupGradeNotifications,
-            value.dailySummary, value.weeklySummary, value.summaryHour, value.homeworkLead)
+            value.dailySummary, value.weeklySummary, value.summaryHour, value.homeworkLead, value.disabledNoticeTypes)
         if (notificationKey(current.prefs) != notificationKey(next)) Notifications.plan(context, newState)
         if (current.prefs.syncMode != next.syncMode) Notifications.schedulePeriodic(context, newState)
         fun widgetKey(value: Preferences) = listOf(value.theme, value.accent, value.opacity, value.compact, value.biometric, value.zone)

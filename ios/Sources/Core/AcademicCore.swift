@@ -172,6 +172,100 @@ let dashboardBlockLabels: [String: String] = [
 ]
 let standardDashboard = ["live","schedule","changes","grades","homework","events"]
 
+struct NoticeType: Identifiable, Sendable {
+    let id: String
+    let label: String
+    let category: EventCategory
+}
+let noticeTypes: [NoticeType] = [
+    NoticeType(id: "grade-new", label: "Новая оценка", category: .grades),
+    NoticeType(id: "grade-change", label: "Оценка изменена", category: .grades),
+    NoticeType(id: "grade-remove", label: "Оценка удалена", category: .grades),
+    NoticeType(id: "final", label: "Итоговая оценка", category: .grades),
+    NoticeType(id: "average-up", label: "Средний балл вырос", category: .grades),
+    NoticeType(id: "average-down", label: "Средний балл снизился", category: .grades),
+    NoticeType(id: "rank", label: "Изменилось место в группе", category: .grades),
+    NoticeType(id: "goal", label: "Достигнута учебная цель", category: .grades),
+    NoticeType(id: "cancel", label: "Отмена", category: .schedule),
+    NoticeType(id: "restore", label: "Восстановление", category: .schedule),
+    NoticeType(id: "move", label: "Перенос", category: .schedule),
+    NoticeType(id: "time", label: "Время", category: .schedule),
+    NoticeType(id: "subject", label: "Замена предмета", category: .schedule),
+    NoticeType(id: "room", label: "Кабинет", category: .schedule),
+    NoticeType(id: "teacher", label: "Преподаватель", category: .schedule),
+    NoticeType(id: "topic", label: "Тема", category: .schedule),
+    NoticeType(id: "add", label: "Добавлено", category: .schedule),
+    NoticeType(id: "remove", label: "Убрано из расписания", category: .schedule),
+    NoticeType(id: "start", label: "Скоро начало занятия", category: .schedule),
+    NoticeType(id: "end", label: "Скоро конец занятия", category: .schedule),
+    NoticeType(id: "lesson-start", label: "Начало занятия", category: .schedule),
+    NoticeType(id: "lesson-end", label: "Окончание занятия", category: .schedule),
+    NoticeType(id: "break-start", label: "Начало перемены", category: .schedule),
+    NoticeType(id: "break-end", label: "Окончание перемены", category: .schedule),
+    NoticeType(id: "task-new", label: "Новое задание", category: .homework),
+    NoticeType(id: "task-change", label: "Задание изменено", category: .homework),
+    NoticeType(id: "task-date", label: "Изменился срок задания", category: .homework),
+    NoticeType(id: "task-file", label: "Добавлено вложение", category: .homework),
+    NoticeType(id: "homework", label: "Напоминание о задании", category: .homework),
+    NoticeType(id: "personal", label: "Учебное напоминание", category: .homework),
+    NoticeType(id: "absent", label: "Зафиксирован пропуск", category: .attendance),
+    NoticeType(id: "attendance-change", label: "Изменена отметка посещаемости", category: .attendance),
+    NoticeType(id: "late", label: "Зафиксировано опоздание", category: .attendance),
+    NoticeType(id: "attendance-new", label: "Новая отметка посещаемости", category: .attendance),
+    NoticeType(id: "auth", label: "Необходим повторный вход", category: .system),
+    NoticeType(id: "sync", label: "Ошибка синхронизации", category: .system),
+    NoticeType(id: "resumed", label: "Синхронизация восстановлена", category: .system),
+    NoticeType(id: "file-ok", label: "Файл загружен", category: .system),
+    NoticeType(id: "file-error", label: "Ошибка загрузки файла", category: .system),
+    NoticeType(id: "timer", label: "Таймер задания", category: .system),
+]
+extension Preferences {
+    func allowsNotice(_ id: String, category: EventCategory) -> Bool {
+        (enabledEvents ?? EventCategory.allCases).contains(category) && !(disabledNoticeTypes ?? []).contains(id)
+    }
+    func allowsNotice(_ event: AcademicEvent) -> Bool {
+        guard (enabledEvents ?? EventCategory.allCases).contains(event.category) else { return false }
+        let titles = event.title.components(separatedBy: " · ")
+        let types = noticeTypes.filter { type in type.category == event.category && titles.contains(type.label) }
+        if event.title == "Итоговая оценка изменена" { return allowsNotice("final", category: .grades) }
+        return types.isEmpty || types.contains { allowsNotice($0.id, category: $0.category) }
+    }
+}
+struct LessonNotice: Sendable {
+    let id: String
+    let kind: String
+    let at: Date
+    let title: String
+    let detail: String
+}
+func lessonNotices(_ lessons: [Lesson], clock: StudyClock, lead: Int) -> [LessonNotice] {
+    var notices = [LessonNotice]()
+    func add(_ lesson: Lesson, at: Date, kind: String, title: String) {
+        notices.append(LessonNotice(id: lesson.id, kind: kind, at: at, title: title, detail: lesson.name))
+    }
+    let leadSeconds = TimeInterval(max(1, min(60, lead)) * 60)
+    let active = lessons.filter { !$0.cancelled }.sorted(by: lessonOrder)
+    for lesson in active {
+        if let start = lesson.startAt(clock) {
+            add(lesson, at: start.addingTimeInterval(-leadSeconds), kind: "start", title: "Скоро начало занятия")
+            add(lesson, at: start, kind: "lesson-start", title: "Начало занятия")
+        }
+        if let end = lesson.endAt(clock) {
+            add(lesson, at: end.addingTimeInterval(-leadSeconds), kind: "end", title: "Скоро конец занятия")
+            add(lesson, at: end, kind: "lesson-end", title: "Окончание занятия")
+        }
+    }
+    for (_, day) in Dictionary(grouping: active, by: \.date) {
+        guard day.allSatisfy({ $0.startAt(clock) != nil && $0.endAt(clock) != nil }) else { continue }
+        for (previous, next) in zip(day, day.dropFirst()) {
+            guard let end = previous.endAt(clock), let start = next.startAt(clock), end < start else { continue }
+            add(previous, at: end, kind: "break-start", title: "Начало перемены")
+            add(next, at: start, kind: "break-end", title: "Окончание перемены")
+        }
+    }
+    return notices
+}
+
 enum NotificationEngine {
     static func quietEnd(now: Date, clock: StudyClock, start: Int?, end: Int?) -> Date? {
         guard let start, let end, (0...23).contains(start), (0...23).contains(end), start != end else { return nil }

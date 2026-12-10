@@ -284,10 +284,10 @@ struct AcademicSettings: View {
                 ForEach([7, 30, 90, 180, 365], id: \.self) { days in Button("\(days) дней") { store.configure { $0.historyDays = days } } }
             }
             EekrMenu("Профиль уведомлений", value: "Выбрать") {
-                Button("Все") { store.configure { $0.enabledEvents = EventCategory.allCases; $0.quiet = false } }
-                Button("Только расписание") { store.configure { $0.enabledEvents = [.schedule]; $0.quiet = false } }
-                Button("Только успеваемость") { store.configure { $0.enabledEvents = [.grades]; $0.quiet = false } }
-                Button("Только важное") { store.configure { $0.enabledEvents = [.schedule, .system]; $0.quiet = false } }
+                Button("Все") { store.configure { $0.enabledEvents = EventCategory.allCases; $0.disabledNoticeTypes = []; $0.quiet = false } }
+                Button("Только расписание") { store.configure { $0.enabledEvents = [.schedule]; $0.disabledNoticeTypes = []; $0.quiet = false } }
+                Button("Только успеваемость") { store.configure { $0.enabledEvents = [.grades]; $0.disabledNoticeTypes = []; $0.quiet = false } }
+                Button("Только важное") { store.configure { $0.enabledEvents = [.schedule, .system]; $0.disabledNoticeTypes = ["start","end","lesson-start","lesson-end","break-start","break-end","restore","topic"]; $0.quiet = false } }
                 Button("Тихий режим") { store.configure { $0.quiet = true } }
             }
             Toggle("Тихие часы", isOn: Binding(get: { store.prefs.quietStart != nil && store.prefs.quietEnd != nil }, set: { active in
@@ -319,6 +319,21 @@ struct AcademicSettings: View {
                         prefs.enabledEvents = categories
                     }
                 }))
+            }
+            DisclosureGroup("Отдельные типы уведомлений") {
+                ForEach(EventCategory.allCases, id: \.self) { category in
+                    Text(category.label).font(.caption.bold())
+                    ForEach(noticeTypes.filter { $0.category == category }) { type in
+                        Toggle(type.label, isOn: Binding(get: { !(store.prefs.disabledNoticeTypes ?? []).contains(type.id) }, set: { enabled in
+                            store.configure { prefs in
+                                var disabled = prefs.disabledNoticeTypes ?? []
+                                disabled.removeAll { $0 == type.id }
+                                if !enabled { disabled.append(type.id) }
+                                prefs.disabledNoticeTypes = disabled
+                            }
+                        })).disabled(!(store.prefs.enabledEvents ?? EventCategory.allCases).contains(category))
+                    }
+                }
             }
             Toggle("Скрывать детали уведомлений", isOn: Binding(get: { store.prefs.hideEventDetails != false }, set: { value in store.configure { $0.hideEventDetails = value } }))
             Button("Тестовое уведомление") { Task { await StudyNotifications.test() } }.buttonStyle(EekrButtonStyle())

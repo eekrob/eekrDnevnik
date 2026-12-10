@@ -119,6 +119,85 @@ val dashboardBlockLabels = linkedMapOf(
 )
 val standardDashboard = listOf("live","schedule","changes","grades","homework","events")
 
+data class NoticeType(val id: String, val label: String, val category: EventCategory)
+val noticeTypes = listOf(
+    NoticeType("grade-new", "Новая оценка", EventCategory.GRADES),
+    NoticeType("grade-change", "Оценка изменена", EventCategory.GRADES),
+    NoticeType("grade-remove", "Оценка удалена", EventCategory.GRADES),
+    NoticeType("final", "Итоговая оценка", EventCategory.GRADES),
+    NoticeType("average-up", "Средний балл вырос", EventCategory.GRADES),
+    NoticeType("average-down", "Средний балл снизился", EventCategory.GRADES),
+    NoticeType("rank", "Изменилось место в группе", EventCategory.GRADES),
+    NoticeType("goal", "Достигнута учебная цель", EventCategory.GRADES),
+    NoticeType("cancel", "Отмена", EventCategory.SCHEDULE),
+    NoticeType("restore", "Восстановление", EventCategory.SCHEDULE),
+    NoticeType("move", "Перенос", EventCategory.SCHEDULE),
+    NoticeType("time", "Время", EventCategory.SCHEDULE),
+    NoticeType("subject", "Замена предмета", EventCategory.SCHEDULE),
+    NoticeType("room", "Кабинет", EventCategory.SCHEDULE),
+    NoticeType("teacher", "Преподаватель", EventCategory.SCHEDULE),
+    NoticeType("topic", "Тема", EventCategory.SCHEDULE),
+    NoticeType("add", "Добавлено", EventCategory.SCHEDULE),
+    NoticeType("remove", "Убрано из расписания", EventCategory.SCHEDULE),
+    NoticeType("start", "Скоро начало занятия", EventCategory.SCHEDULE),
+    NoticeType("end", "Скоро конец занятия", EventCategory.SCHEDULE),
+    NoticeType("lesson-start", "Начало занятия", EventCategory.SCHEDULE),
+    NoticeType("lesson-end", "Окончание занятия", EventCategory.SCHEDULE),
+    NoticeType("break-start", "Начало перемены", EventCategory.SCHEDULE),
+    NoticeType("break-end", "Окончание перемены", EventCategory.SCHEDULE),
+    NoticeType("task-new", "Новое задание", EventCategory.HOMEWORK),
+    NoticeType("task-change", "Задание изменено", EventCategory.HOMEWORK),
+    NoticeType("task-date", "Изменился срок задания", EventCategory.HOMEWORK),
+    NoticeType("task-file", "Добавлено вложение", EventCategory.HOMEWORK),
+    NoticeType("homework", "Напоминание о задании", EventCategory.HOMEWORK),
+    NoticeType("personal", "Учебное напоминание", EventCategory.HOMEWORK),
+    NoticeType("absent", "Зафиксирован пропуск", EventCategory.ATTENDANCE),
+    NoticeType("attendance-change", "Изменена отметка посещаемости", EventCategory.ATTENDANCE),
+    NoticeType("late", "Зафиксировано опоздание", EventCategory.ATTENDANCE),
+    NoticeType("attendance-new", "Новая отметка посещаемости", EventCategory.ATTENDANCE),
+    NoticeType("auth", "Необходим повторный вход", EventCategory.SYSTEM),
+    NoticeType("sync", "Ошибка синхронизации", EventCategory.SYSTEM),
+    NoticeType("resumed", "Синхронизация восстановлена", EventCategory.SYSTEM),
+    NoticeType("file-ok", "Файл загружен", EventCategory.SYSTEM),
+    NoticeType("file-error", "Ошибка загрузки файла", EventCategory.SYSTEM),
+    NoticeType("timer", "Таймер задания", EventCategory.SYSTEM),
+)
+fun Preferences.allowsNotice(id: String, category: EventCategory) = category in enabledEvents && id !in disabledNoticeTypes
+fun Preferences.allowsNotice(event: AcademicEvent): Boolean {
+    if (event.category !in enabledEvents) return false
+    if (event.title == "Итоговая оценка изменена") return allowsNotice("final", EventCategory.GRADES)
+    val titles = event.title.split(" · ")
+    val types = noticeTypes.filter { it.category == event.category && it.label in titles }
+    return types.isEmpty() || types.any { allowsNotice(it.id, it.category) }
+}
+data class LessonNotice(val id: String, val kind: String, val at: java.time.Instant, val title: String, val detail: String)
+fun lessonNotices(lessons: List<Lesson>, zone: java.time.ZoneId, lead: Int): List<LessonNotice> = buildList {
+    fun addNotice(lesson: Lesson, at: java.time.Instant, kind: String, title: String) {
+        add(LessonNotice(lesson.id, kind, at, title, lesson.name))
+    }
+    val leadSeconds = lead.coerceIn(1,60) * 60L
+    val active = lessons.filterNot(Lesson::cancelled).sortedWith(lessonOrder)
+    active.forEach { lesson ->
+        lesson.startAt(zone)?.let { start ->
+            addNotice(lesson, start.minusSeconds(leadSeconds), "start", "Скоро начало занятия")
+            addNotice(lesson, start, "lesson-start", "Начало занятия")
+        }
+        lesson.endAt(zone)?.let { end ->
+            addNotice(lesson, end.minusSeconds(leadSeconds), "end", "Скоро конец занятия")
+            addNotice(lesson, end, "lesson-end", "Окончание занятия")
+        }
+    }
+    active.groupBy(Lesson::date).values.filter { day -> day.all { it.startAt(zone) != null && it.endAt(zone) != null } }
+        .forEach { day -> day.zipWithNext().forEach { (previous, next) ->
+            val end = previous.endAt(zone)
+            val start = next.startAt(zone)
+            if (end != null && start != null && end < start) {
+                addNotice(previous, end, "break-start", "Начало перемены")
+                addNotice(next, start, "break-end", "Окончание перемены")
+            }
+        } }
+}
+
 object NotificationEngine {
     fun quietEnd(now: java.time.Instant, zone: java.time.ZoneId, start: Int?, end: Int?): java.time.Instant? {
         if (start == null || end == null || start !in 0..23 || end !in 0..23 || start == end) return null

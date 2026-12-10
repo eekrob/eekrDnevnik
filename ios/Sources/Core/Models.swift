@@ -230,6 +230,7 @@ struct Preferences: Codable, Sendable {
     var weeklySummary: Bool?
     var summaryHour: Int?
     var homeworkLead: Int?
+    var disabledNoticeTypes: [String]?
     var clock: StudyClock { StudyClock(zone: TimeZone(identifier: zone) ?? .current) }
 }
 

@@ -82,33 +82,35 @@ import UserNotifications
         revision += 1
         let current = revision
         let center = UNUserNotificationCenter.current()
-        let old = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(prefix) }.map(\.identifier)
+        let pending = await center.pendingNotificationRequests()
+        let old = pending.filter { $0.identifier.hasPrefix(prefix) }.map(\.identifier)
+        let eventById = Dictionary((snapshot.events ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let obsoleteEvents = pending.filter { item in
+            guard item.identifier.hasPrefix("event-") else { return false }
+            if !prefs.notifications || prefs.quiet { return true }
+            guard let event = (item.content.userInfo["eventId"] as? String).flatMap({ eventById[$0] }) else { return false }
+            return event.archived || event.read || !prefs.allowsNotice(event)
+        }.map(\.identifier)
         guard current == revision else { return }
-        center.removePendingNotificationRequests(withIdentifiers: old)
+        center.removePendingNotificationRequests(withIdentifiers: old + obsoleteEvents)
         guard prefs.notifications else { return }
         let now = Date()
         let today = clock.day(now)
         var events = [(String, String, Date, String)]()
-        let enabled = prefs.enabledEvents ?? EventCategory.allCases
-        for lesson in snapshot.lessons where enabled.contains(.schedule) && !lesson.cancelled && (today...clock.shift(today, 3)).contains(lesson.date) {
-            let delay = TimeInterval(prefs.leadMinutes * 60)
-            if let start = lesson.startAt(clock)?.addingTimeInterval(-delay) {
-                events.append(("start-\(lesson.id)", "Скоро начало занятия", start, lesson.name))
-            }
-            if let end = lesson.endAt(clock)?.addingTimeInterval(-delay) {
-                events.append(("end-\(lesson.id)", "Скоро конец занятия", end, lesson.name))
-            }
+        let schedule = snapshot.lessons.filter { (clock.shift(today, -1)...clock.shift(today, 3)).contains($0.date) }
+        for notice in lessonNotices(schedule, clock: clock, lead: prefs.leadMinutes) where prefs.allowsNotice(notice.kind, category: .schedule) {
+            events.append(("\(notice.kind)-\(notice.id)", notice.title, notice.at, notice.detail))
         }
-        for task in snapshot.tasks where enabled.contains(.homework) && !snapshot.done.contains(task.id) {
+        for task in snapshot.tasks where prefs.allowsNotice("homework", category: .homework) && !snapshot.done.contains(task.id) {
             if let deadline = clock.at(task.date, "23:59") {
                 events.append(("homework-\(task.id)", "Напоминание о задании", deadline.addingTimeInterval(-Double(max(1,min(1440,prefs.homeworkLead ?? 60)) * 60)), task.subject))
             }
         }
         if let study = snapshot.study {
-            for reminder in study.reminders {
+            for reminder in study.reminders where prefs.allowsNotice("personal", category: .homework) {
                 if let at = reminder.deadline { events.append(("personal-\(reminder.id)", "Учебное напоминание", at, reminder.title)) }
             }
-            if let end = study.timerEnd { events.append(("timer", "Таймер задания", end, "Время вышло")) }
+            if prefs.allowsNotice("timer", category: .system), let end = study.timerEnd { events.append(("timer", "Таймер задания", end, "Время вышло")) }
         }
         for weekly in [false, true] where (weekly ? prefs.weeklySummary == true : prefs.dailySummary == true) {
             if let at = nextSummary(now: now, clock: clock, hour: prefs.summaryHour ?? 18, weekly: weekly) {
@@ -135,9 +137,8 @@ import UserNotifications
     }
     static func events(_ events: [AcademicEvent], _ prefs: Preferences, clock: StudyClock) async {
         guard prefs.notifications, !prefs.quiet else { return }
-        let allowed = prefs.enabledEvents ?? EventCategory.allCases
         let current = revision
-        var items = events.filter { allowed.contains($0.category) }
+        var items = events.filter { prefs.allowsNotice($0) }
         let grades = items.filter { $0.category == .grades }
         if prefs.groupGradeNotifications == true && grades.count > 1 {
             items.removeAll { $0.category == .grades }
