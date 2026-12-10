@@ -29,7 +29,11 @@ fun gradeColor(grade: Grade, prefs: Preferences) = Color(android.graphics.Color.
 
 @Composable
 fun GradeCarousel(state: AppState) {
-    val rows = state.data.grades.take(state.prefs.carouselLimit.coerceIn(1, 100))
+    val today = java.time.LocalDate.now(state.zoneId()).toString()
+    val period = state.data.reportingPeriods.lastOrNull { today in it.start..it.end }
+    val final = if (state.prefs.showFinalInCarousel) period?.let { state.data.analytics[it.id]?.final }.orEmpty() else emptyList()
+    val rows = (state.data.grades.map { it to false } + final.map { it to true })
+        .distinctBy { it.first.id to it.second }.sortedByDescending { it.first.date }.take(state.prefs.carouselLimit.coerceIn(1, 100))
     var selected by remember { mutableStateOf<Grade?>(null) }
     var journal by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
@@ -43,7 +47,7 @@ fun GradeCarousel(state: AppState) {
             val pager = rememberPagerState(pageCount = { rows.size })
             HorizontalPager(state = pager, pageSize = androidx.compose.foundation.pager.PageSize.Fixed(172.dp),
                 pageSpacing = 10.dp, modifier = Modifier.fillMaxWidth()) { index ->
-                val grade = rows[index]
+                val (grade, finalMark) = rows[index]
                 Column(Modifier.fillMaxWidth().background(Eekr.current.raised, RoundedCornerShape(16.dp))
                     .clickable {
                         if (state.prefs.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -56,8 +60,9 @@ fun GradeCarousel(state: AppState) {
                             ?.let { Caption(if (it.before == null) "Новое" else "Изменено", Eekr.current.accent) }
                     }
                     Text(grade.subject, maxLines = 2)
-                    Caption(grade.date.take(10).ifBlank { "Дата не указана" })
-                    grade.weight?.let { Caption("Вес · ${formatAverage(it)}") }
+                    if (finalMark) Caption("Итоговая", Eekr.current.accent)
+                    if (state.prefs.showGradeDate) Caption(grade.date.take(10).ifBlank { "Дата не указана" })
+                    if (state.prefs.showGradeWeight) grade.weight?.let { Caption("Вес · ${formatAverage(it)}") }
                 }
             }
             Caption("${pager.currentPage + 1} / ${rows.size}")
@@ -200,6 +205,9 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
     EekrCard {
         Text("Успеваемость", style = MaterialTheme.typography.titleMedium)
         EekrMenu("Карточек · ${prefs.carouselLimit}", listOf(6, 12, 24, 48), Int::toString) { count -> change { it.copy(carouselLimit = count) } }
+        EekrToggle("Итоговые оценки", prefs.showFinalInCarousel) { v -> change { it.copy(showFinalInCarousel = v) } }
+        EekrToggle("Дата оценки", prefs.showGradeDate) { v -> change { it.copy(showGradeDate = v) } }
+        EekrToggle("Вес оценки", prefs.showGradeWeight) { v -> change { it.copy(showGradeWeight = v) } }
         EekrMenu("Цвет · $key", listOf("5", "4", "3", "2", "1", "other"), { if (it == "other") "Другие" else it }) { key = it }
         EekrField(value, { value = it.uppercase().removePrefix("#").take(6) }, "HEX RRGGBB")
         EekrButton("Сохранить цвет", enabled = value.matches(Regex("[A-F0-9]{6}"))) { change { it.copy(gradeColors = it.gradeColors + (key to value)) } }
@@ -208,6 +216,21 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
     EekrCard {
         Text("События и приватность", style = MaterialTheme.typography.titleMedium)
         EekrMenu("История · ${prefs.historyDays} дней", listOf(7, 30, 90, 180, 365), { "$it дней" }) { days -> change { it.copy(historyDays = days) } }
+        EekrMenu("Профиль уведомлений", listOf("Все", "Только расписание", "Только успеваемость", "Только важное", "Тихий режим"), { it }) { profile ->
+            change { p -> when (profile) {
+                "Все" -> p.copy(enabledEvents = EventCategory.entries, quiet = false)
+                "Только расписание" -> p.copy(enabledEvents = listOf(EventCategory.SCHEDULE), quiet = false)
+                "Только успеваемость" -> p.copy(enabledEvents = listOf(EventCategory.GRADES), quiet = false)
+                "Только важное" -> p.copy(enabledEvents = listOf(EventCategory.SCHEDULE, EventCategory.SYSTEM), quiet = false)
+                else -> p.copy(quiet = true)
+            } }
+        }
+        EekrToggle("Тихие часы", prefs.quietStart != null && prefs.quietEnd != null) { enabled ->
+            change { it.copy(quietStart = if (enabled) 22 else null, quietEnd = if (enabled) 7 else null) }
+        }
+        prefs.quietStart?.let { start -> EekrMenu("С %02d:00".format(start), (0..23).toList(), { "%02d:00".format(it) }) { hour -> change { it.copy(quietStart = hour) } } }
+        prefs.quietEnd?.let { end -> EekrMenu("До %02d:00".format(end), (0..23).toList(), { "%02d:00".format(it) }) { hour -> change { it.copy(quietEnd = hour) } } }
+        EekrToggle("Объединять новые оценки", prefs.groupGradeNotifications) { v -> change { it.copy(groupGradeNotifications = v) } }
         EventCategory.entries.forEach { category ->
             EekrToggle("Уведомлять · ${category.label}", category in prefs.enabledEvents) { enabled ->
                 change { it.copy(enabledEvents = if (enabled) (it.enabledEvents + category).distinct() else it.enabledEvents - category) }
@@ -215,5 +238,56 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
         }
         EekrToggle("Скрывать детали уведомлений", prefs.hideEventDetails) { value -> change { it.copy(hideEventDetails = value) } }
         EekrButton("Тестовое уведомление", action = test)
+    }
+}
+
+@Composable
+fun ExtraDashboardBlock(key: String, state: AppState, now: Instant, day: DayState, navigate: (String) -> Unit) {
+    val data = state.data
+    val zone = state.zoneId()
+    val today = now.atZone(zone).toLocalDate()
+    val known = state.account == null || data.weeks.containsKey(monday(today).toString())
+    val period = data.reportingPeriods.lastOrNull { today.toString() in it.start..it.end }
+    val analytics = period?.let { data.analytics[it.id] }
+    EekrCard {
+        Text(dashboardBlockLabels[key] ?: key, style = MaterialTheme.typography.titleMedium)
+        when (key) {
+            "current", "next", "nextDay" -> {
+                val focus = when (key) { "current" -> day.current; "next" -> day.next ?: day.nextDay; else -> day.nextDay }
+                if (focus == null) Caption(if (known) "Нет подходящего занятия в кэше" else "Расписание не загружено")
+                else { Text(focus.name, style = MaterialTheme.typography.titleLarge); Caption("${focus.date} · №${focus.number} · ${focus.details}") }
+            }
+            "startTimer", "endTimer" -> {
+                val end = if (key == "startTimer") (day.next ?: day.nextDay)?.startAt(zone) else day.current?.endAt(zone)
+                if (end != null && end > now) Text(countdown(java.time.Duration.between(now, end).seconds), fontFamily = EekrBrand.current, fontSize = 30.sp)
+                else Caption("Нет занятия с известным временем")
+            }
+            "break" -> { Text(day.breakMinutes?.let { "$it мин" } ?: "—"); Caption(day.state) }
+            "lessonProgress", "dayProgress" -> {
+                if (known) EekrProgress(if (key == "lessonProgress") day.progress else day.dayProgress)
+                else Caption("Расписание не загружено")
+            }
+            "remaining" -> Text(if (known) day.remaining.toString() else "—", fontFamily = EekrBrand.current, fontSize = 24.sp)
+            "today", "tomorrow" -> {
+                val date = if (key == "today") today else today.plusDays(1)
+                val rows = data.lessons.filter { it.date == date.toString() }
+                if (rows.isEmpty()) Caption(if (state.account != null && !data.weeks.containsKey(monday(date).toString())) "Расписание не загружено" else "Нет занятий")
+                rows.forEach { Caption("№${it.number} · ${it.name} · ${it.start}" + if (it.cancelled) " · Отм." else "", if (it.cancelled) Eekr.current.error else Eekr.current.muted) }
+                EekrButton("Расписание") { navigate("schedule") }
+            }
+            "average" -> { Text(average(analytics?.marks ?: data.grades)?.let(::formatAverage) ?: "—", fontFamily = EekrBrand.current, fontSize = 26.sp); Caption("Расчёт по сохранённым данным") }
+            "final" -> { val rows = analytics?.final.orEmpty(); if (rows.isEmpty()) Caption("Нет доступных итогов в кэше"); rows.forEach { Caption("${it.subject} · ${it.value}") } }
+            "rank" -> { val rows = analytics?.ranks.orEmpty(); if (rows.isEmpty()) Caption("Рейтинг недоступен или не загружен"); rows.forEach { Caption("${it.subject} · ${it.position} из ${it.participants}") } }
+            "attendance" -> {
+                val counts = analytics?.attendance.orEmpty()
+                if (counts.isEmpty()) Caption("Нет подтверждённых данных")
+                counts.toSortedMap().forEach { (status, count) -> Caption("$status · $count") }
+            }
+            "goals" -> {
+                if (data.study.goals.isEmpty()) Caption("Учебные цели пока не созданы")
+                data.study.goals.forEach { Caption("${it.title} · ${it.count}/${it.target}") }
+                EekrButton("Учебные инструменты") { navigate("homework") }
+            }
+        }
     }
 }

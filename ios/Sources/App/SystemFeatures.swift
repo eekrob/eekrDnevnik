@@ -108,12 +108,12 @@ import UserNotifications
             }
             if let end = study.timerEnd { events.append(("timer", "Таймер задания", end, "Время вышло")) }
         }
-        for event in events.filter({ $0.2 > now }).sorted(by: { $0.2 < $1.2 }).prefix(55) {
+        for event in events.filter({ $0.2 > now }).sorted(by: { $0.2 < $1.2 }).prefix(40) {
             guard current == revision else { return }
             let content = UNMutableNotificationContent()
             content.title = event.1
             content.body = prefs.biometric || prefs.hideEventDetails != false ? "Открой eekrDnevnik для подробностей" : event.3
-            content.sound = prefs.quiet ? nil : .default
+            content.sound = prefs.quiet || NotificationEngine.quietEnd(now: event.2, clock: clock, start: prefs.quietStart, end: prefs.quietEnd) != nil ? nil : .default
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, event.2.timeIntervalSinceNow), repeats: false)
             try? await center.add(UNNotificationRequest(identifier: prefix + event.0, content: content, trigger: trigger))
         }
@@ -125,17 +125,28 @@ import UserNotifications
         content.body = "Проверка уведомлений"
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "eekr-test", content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)))
     }
-    static func events(_ events: [AcademicEvent], _ prefs: Preferences) async {
+    static func events(_ events: [AcademicEvent], _ prefs: Preferences, clock: StudyClock) async {
         guard prefs.notifications, !prefs.quiet else { return }
         let allowed = prefs.enabledEvents ?? EventCategory.allCases
-        for event in events.filter({ allowed.contains($0.category) }) {
+        let current = revision
+        var items = events.filter { allowed.contains($0.category) }
+        let grades = items.filter { $0.category == .grades }
+        if prefs.groupGradeNotifications == true && grades.count > 1 {
+            items.removeAll { $0.category == .grades }
+            items.append(AcademicEvent(id: "digest-" + grades[0].id, category: .grades, objectId: "",
+                                       title: "Изменения оценок", detail: "Записей: \(grades.count)", detected: grades[0].detected))
+        }
+        let quietEnd = NotificationEngine.quietEnd(now: Date(), clock: clock, start: prefs.quietStart, end: prefs.quietEnd)
+        for event in items {
+            guard current == revision else { return }
             let content = UNMutableNotificationContent()
             content.title = event.title
             content.body = prefs.biometric || prefs.hideEventDetails != false ? "Открой eekrDnevnik для подробностей" : event.detail
             content.sound = .default
             content.threadIdentifier = event.category.rawValue
             content.userInfo = ["eventId": event.id]
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "event-" + event.id, content: content, trigger: nil))
+            let trigger = quietEnd.map { UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0.timeIntervalSinceNow), repeats: false) }
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "event-" + event.id, content: content, trigger: trigger))
         }
     }
 

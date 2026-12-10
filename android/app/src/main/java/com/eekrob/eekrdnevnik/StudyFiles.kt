@@ -17,6 +17,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.InputStream
 import java.io.PushbackInputStream
@@ -26,6 +28,7 @@ import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 
 object StudyFiles {
+    private val saveLock = Any()
     private const val LIMIT = 100L * 1024 * 1024
     fun folder(context: Context, owner: String): File {
         val key = MessageDigest.getInstance("SHA-256").digest(owner.toByteArray()).joinToString("") { "%02x".format(it) }
@@ -47,6 +50,7 @@ object StudyFiles {
         val target = File(dir, stem + extension)
         val temporary = File(dir, ".partial")
         try {
+            val digest = MessageDigest.getInstance("SHA-256")
             temporary.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024)
                 var total = 0L
@@ -58,6 +62,7 @@ object StudyFiles {
                     total += n
                     check(total <= LIMIT) { "Файл больше 100 МБ" }
                     output.write(buffer, 0, n)
+                    digest.update(buffer, 0, n)
                     if (size > 0) {
                         val fraction = (total.toFloat() / size).coerceIn(0f, 1f)
                         if (fraction - lastProgress >= .02f) { lastProgress = fraction; progress(fraction) }
@@ -65,8 +70,26 @@ object StudyFiles {
                 }
             }
             currentCoroutineContext().ensureActive()
-            check(temporary.renameTo(target)) { "Не удалось сохранить файл" }
-            return target
+            val hash = digest.digest()
+            synchronized(saveLock) {
+                val duplicate = list(context, owner).filter { it.length() == temporary.length() }.firstOrNull { existing ->
+                    runCatching {
+                        val check = MessageDigest.getInstance("SHA-256")
+                        existing.inputStream().use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                check.update(buffer, 0, n)
+                            }
+                        }
+                        check.digest().contentEquals(hash)
+                    }.getOrDefault(false)
+                }
+                if (duplicate != null) { dir.deleteRecursively(); return duplicate }
+                check(temporary.renameTo(target)) { "Не удалось сохранить файл" }
+                return target
+            }
         } catch (e: Exception) { dir.deleteRecursively(); throw e }
     }
 
@@ -143,6 +166,43 @@ class StudyDownloads(private val context: Context) {
     private val jobs = mutableMapOf<Pair<String, String>, Job>()
     private val values = kotlinx.coroutines.flow.MutableStateFlow<List<Transfer>>(emptyList())
     val transfers: kotlinx.coroutines.flow.StateFlow<List<Transfer>> = values
+    @Serializable private data class TransferRecord(val attachment: Attachment, val status: String, val relative: String? = null)
+    private val loaded = mutableSetOf<String>()
+    private val json = Json { ignoreUnknownKeys = true }
+    suspend fun restore(owner: String) = withContext(Dispatchers.Main.immediate) {
+        if (!loaded.add(owner)) return@withContext
+        val folder = StudyFiles.folder(context, owner)
+        val rows = withContext(Dispatchers.IO) {
+            runCatching { json.decodeFromString<List<TransferRecord>>(folder.resolve("transfers.json").readText()) }.getOrDefault(emptyList())
+        }
+        values.value += rows.map { row ->
+            val file = row.relative?.let { folder.resolve(it) }
+            val valid = file?.let { runCatching { it.canonicalPath.startsWith(folder.canonicalPath + File.separator) && it.isFile }.getOrDefault(false) } == true
+            Transfer(owner, row.attachment, when {
+                row.status == "saved" && valid -> Status.Saved(file!!)
+                row.status == "cancelled" -> Status.Cancelled
+                else -> Status.Failed("Загрузка прервана. Нажми «Повторить».")
+            })
+        }
+    }
+    private fun persist(owner: String) {
+        val folder = StudyFiles.folder(context, owner)
+        val rows = values.value.filter { it.owner == owner }.take(100).map { transfer ->
+            when (val status = transfer.state) {
+                is Status.Saved -> TransferRecord(transfer.attachment, "saved", status.file.relativeTo(folder).path)
+                is Status.Running -> TransferRecord(transfer.attachment, "running")
+                is Status.Failed -> TransferRecord(transfer.attachment, "failed")
+                Status.Cancelled -> TransferRecord(transfer.attachment, "cancelled")
+            }
+        }
+        runCatching {
+            folder.mkdirs()
+            val file = android.util.AtomicFile(folder.resolve("transfers.json"))
+            val out = file.startWrite()
+            try { out.write(json.encodeToString(rows).toByteArray()); file.finishWrite(out) }
+            catch (e: Exception) { file.failWrite(out); throw e }
+        }
+    }
 
     fun start(owner: String, attachment: Attachment, refresh: (suspend () -> Attachment?)? = null) {
         val key = owner to attachment.url
@@ -153,6 +213,7 @@ class StudyDownloads(private val context: Context) {
             values.value = if (rows.any { it.owner to it.attachment.url == key })
                 rows.map { if (it.owner to it.attachment.url == key) transfer else it }
             else listOf(transfer) + rows
+            if (status !is Status.Running || status.progress == null) persist(owner)
         }
         update(Status.Running())
         jobs[key] = scope.launch(start = CoroutineStart.LAZY) {
@@ -183,6 +244,7 @@ class StudyDownloads(private val context: Context) {
         targets.forEach { it.cancel() }
         targets.joinAll()
         values.value = values.value.filterNot { it.owner == owner }
+        loaded.remove(owner)
     }
 }
 

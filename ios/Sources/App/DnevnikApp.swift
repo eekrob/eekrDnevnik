@@ -156,7 +156,7 @@ struct RootScreen: View {
                 palette.background.ignoresSafeArea().overlay(Image(systemName: "lock.shield").font(.largeTitle))
             }
         }
-        .onChange(of: phase) { _, value in if value == .background { unlocked = false } }
+        .onChange(of: phase) { _, value in if value == .background { unlocked = false; if store.prefs.biometric { showEvents = false; searching = false } } }
     }
 
     @ViewBuilder
@@ -374,7 +374,7 @@ struct Dashboard: View {
                             ForEach(Array(snapshot.tasks.filter { !snapshot.done.contains($0.id) }.prefix(3))) { EekrCaption("\($0.subject) · \($0.date)") }
                         }
                     }
-                default: EmptyView()
+                default: ExtraDashboardBlock(store: store, key: block)
                 }
             }
             EekrCaption(store.demo ? "Демонстрационные данные" : store.manual ? "Локальное расписание" :
@@ -386,11 +386,12 @@ struct Dashboard: View {
     private func live(_ data: Snapshot, _ clock: StudyClock) -> some View {
         TimelineView(.periodic(from: Date(), by: 1)) { timeline in
             let day = dayState(data.lessons, timeline.date, clock)
+            let known = store.account == nil || data.weeks[clock.monday(clock.day(timeline.date))] != nil
             let focus = day.current ?? day.next
             EekrCard(glass: true) {
-                EekrCaption(day.state, tone: palette.accent)
+                EekrCaption(known ? day.state : "Расписание не загружено", tone: known ? palette.accent : palette.warning)
                 Text(focus?.name ?? day.nextDay.map { "Следующий учебный день · \($0.date)" } ??
-                     (store.account != nil && data.lastSync == 0 ? "Ожидаем расписание" : "Свободное время"))
+                     (!known ? "Ожидаем расписание" : "Свободное время"))
                     .font(EekrType.brand(23, .title2))
                 if let focus { EekrCaption("№\(focus.number) · \(focus.details)") }
                 if let target = day.target, target > timeline.date {

@@ -125,7 +125,7 @@ extension Snapshot {
         var info = self.section(section)
         info.attempted = now
         info.status = status
-        if (200...299).contains(status) { info.succeeded = now; info.from = from; info.to = to }
+        if status == 200 { info.succeeded = now; info.from = from; info.to = to }
         var sections = syncSections ?? [:]
         sections[section.rawValue] = info
         syncSections = sections
@@ -158,4 +158,76 @@ func journalCSV(_ rows: [JournalRow]) -> String {
                             $0.finalMarks.map(\.value).joined(separator: " ")] }
     return "\u{FEFF}" + ([["Предмет", "Оценки", "Средний (расчётный)", "Итог"]] + table)
         .map { $0.map(quote).joined(separator: ";") }.joined(separator: "\r\n") + "\r\n"
+}
+
+let dashboardBlockLabels: [String: String] = [
+    "live": "Текущее занятие и таймер", "schedule": "Учебный день", "changes": "Изменения", "grades": "Успеваемость",
+    "homework": "Задания", "events": "События", "sync": "Синхронизация",
+    "current": "Текущая пара", "next": "Следующая пара", "endTimer": "До конца занятия", "startTimer": "До начала занятия",
+    "break": "Перемена", "lessonProgress": "Прогресс занятия", "dayProgress": "Прогресс дня", "remaining": "Оставшиеся пары",
+    "today": "Расписание сегодня", "tomorrow": "Расписание завтра", "nextDay": "Ближайший учебный день",
+    "average": "Средний балл", "final": "Итоговые оценки", "rank": "Рейтинг", "attendance": "Посещаемость", "goals": "Учебные цели"
+]
+let standardDashboard = ["live","schedule","changes","grades","homework","events"]
+
+enum NotificationEngine {
+    static func quietEnd(now: Date, clock: StudyClock, start: Int?, end: Int?) -> Date? {
+        guard let start, let end, (0...23).contains(start), (0...23).contains(end), start != end else { return nil }
+        let day = clock.day(now)
+        guard let startTime = clock.at(day, String(format: "%02d:00", start)),
+              let endTime = clock.at(day, String(format: "%02d:00", end)) else { return nil }
+        if start < end { return now >= startTime && now < endTime ? endTime : nil }
+        if now < endTime { return endTime }
+        if now >= startTime { return clock.at(clock.shift(day, 1), String(format: "%02d:00", end)) }
+        return nil
+    }
+}
+
+extension EventEngine {
+    static func analytics(_ previous: PeriodAnalytics?, _ incoming: PeriodAnalytics, period: ReportingPeriod, at: Int64) -> [AcademicEvent] {
+        guard let previous else { return [] }
+        var events = [AcademicEvent]()
+        if let oldFinal = previous.final, let newFinal = incoming.final {
+            let old = Dictionary(oldFinal.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            for grade in newFinal where !grade.id.isEmpty && grade.id.allSatisfy(\.isNumber) {
+                let prior = old[grade.id]
+                if prior?.value != grade.value {
+                    events.append(AcademicEvent(id: "final-\(period.id)-\(at)-\(grade.id)", category: .grades, objectId: grade.id,
+                                                title: prior == nil ? "Итоговая оценка" : "Итоговая оценка изменена",
+                                                detail: grade.subject + " · " + (prior.map { $0.value + " → " } ?? "") + grade.value,
+                                                detected: at, date: grade.date, before: prior?.value, after: grade.value))
+                }
+            }
+        }
+        if let old = previous.marks, let next = incoming.marks,
+           Set(old.map(\.id)).isSubset(of: Set(next.map(\.id))),
+           let before = average(old), let after = average(next), abs(before - after) >= 0.005 {
+            events.append(AcademicEvent(id: "average-\(period.id)-\(at)", category: .grades, objectId: period.id,
+                                        title: after > before ? "Средний балл вырос" : "Средний балл снизился",
+                                        detail: period.name + " · расчёт по кэшу",
+                                        detected: at, before: String(format:"%.2f", before), after: String(format:"%.2f", after)))
+        }
+        if let old = previous.ranks, let ranks = incoming.ranks {
+            let values = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            for rank in ranks {
+                guard let past = values[rank.id], past.position != rank.position else { continue }
+                events.append(AcademicEvent(id: "rank-\(period.id)-\(at)-\(rank.id)", category: .grades, objectId: rank.id,
+                                            title: "Изменилось место в группе", detail: rank.subject,
+                                            detected: at, before: "\(past.position) из \(past.participants)", after: "\(rank.position) из \(rank.participants)"))
+            }
+        }
+        if let old = previous.attendance, let next = incoming.attendance, old != next, old.values.reduce(0,+) <= next.values.reduce(0,+) {
+            events.append(AcademicEvent(id: "attendance-\(period.id)-\(at)", category: .attendance, objectId: period.id,
+                                        title: "Изменилась статистика посещаемости", detail: period.name, detected: at,
+                                        before: old.keys.sorted().map { "\($0): \(old[$0] ?? 0)" }.joined(separator: ", "),
+                                        after: next.keys.sorted().map { "\($0): \(next[$0] ?? 0)" }.joined(separator: ", ")))
+        }
+        return events
+    }
+}
+extension PeriodAnalytics {
+    func merging(_ incoming: PeriodAnalytics) -> PeriodAnalytics {
+        PeriodAnalytics(marks: incoming.marks.map { mergeGrades(marks ?? [], $0) } ?? marks,
+                        final: incoming.final.map { mergeGrades(final ?? [], $0) } ?? final, attendance: incoming.attendance ?? attendance, ranks: incoming.ranks ?? ranks)
+    }
 }

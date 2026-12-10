@@ -112,6 +112,8 @@ import kotlin.math.ceil
     val syncMode: String = "automatic", val gradeColors: Map<String, String> = emptyMap(),
     val historyDays: Int = 90, val enabledEvents: List<EventCategory> = EventCategory.entries,
     val hideEventDetails: Boolean = true, val carouselLimit: Int = 12,
+    val quietStart: Int? = null, val quietEnd: Int? = null, val groupGradeNotifications: Boolean = false,
+    val showFinalInCarousel: Boolean = true, val showGradeWeight: Boolean = true, val showGradeDate: Boolean = true,
     val glassEnabled: Boolean = true, val glassProfile: String = "Automatic", val glassQuality: String = "automatic",
     val glassBlur: Float = 8f, val glassRefraction: Float = 24f, val glassOpacity: Float = .5f,
     val glassRadius: Float = 30f, val glassHighlights: Boolean = true, val glassMotion: Boolean = true, val glassNav: Boolean = true

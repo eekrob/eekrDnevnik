@@ -58,4 +58,4 @@ Verify API with a real college account. Never fabricate attendance or grades, ne
 
 ## 0.2.0 accepted backlog
 
-Remaining before stable: precise API metadata for grade work/posting date/comment, confirmed complete-range removals and per-lesson attendance events, advanced notification profiles and quiet-hours/digests, deeper dashboard personalization, all remaining glass-enabled surfaces, Android widget expansion, encrypted cross-platform backups, persistent resumable download queue and on-device scan/OCR, device and LiveContainer verification. The development branch does not represent completion of these requirements.
+Remaining before stable: precise API metadata for grade work/posting date/comment, confirmed complete-range removals and per-lesson attendance events, daily/weekly scheduled digests and fine-grained notification types, dashboard densities and preview, all remaining glass-enabled surfaces, further Android widget layout and performance verification, encrypted cross-platform backups, range-resuming downloads and on-device scan/OCR, device and LiveContainer verification. The development branch does not represent completion of these requirements.

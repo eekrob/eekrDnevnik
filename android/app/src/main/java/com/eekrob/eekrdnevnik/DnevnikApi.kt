@@ -215,10 +215,14 @@ class DnevnikApi(
         if (raw.any { it.text("value", "textValue").isBlank() }) throw ApiFailure(422, "Оценки")
         val known = lessons.associate { it.id to it.name }.toMutableMap()
         if (raw.any { it.optJSONObject("subject")?.text("name").isNullOrBlank() && it.identifier("lesson_str", "lesson") !in known }) {
-            optionalRows("Предметы для оценок", "edu-groups/${account.groupId}/lessons/$start/${date}T23:59:59", token, "lessons")
+            try {
+                optionalRows("Предметы для оценок", "edu-groups/${account.groupId}/lessons/$start/${date}T23:59:59", token, "lessons")
                 ?.forEach { lesson ->
                     lesson.optJSONObject("subject")?.text("name")?.takeIf(String::isNotBlank)?.let { known[lesson.id()] = it }
                 }
+            } catch (e: ApiFailure) {
+                if (e.status == 401) throw e
+            }
         }
         return raw.mapNotNull { mark ->
             val value = mark.text("value", "textValue")
@@ -276,7 +280,7 @@ class DnevnikApi(
     }
 
     private suspend fun <T> limited(operation: suspend () -> T): T? = try { operation() }
-        catch (failure: ApiFailure) { if (failure.status in listOf(403, 404, 422)) null else throw failure }
+        catch (failure: ApiFailure) { if (failure.status !in listOf(401, 429)) null else throw failure }
 
     private suspend fun finalGrades(account: Account, period: ReportingPeriod, token: String): List<Grade> {
         val raw = fetch("Итоговые оценки", "persons/${account.person}/edu-groups/${account.groupId}/allfinalmarks", token)
@@ -330,6 +334,11 @@ class DnevnikApi(
     }
 
     suspend fun homework(account: Account, date: LocalDate, token: String, supplemental: List<Homework>? = null): List<Homework>? {
+        return homeworkSnapshot(account, date, token, supplemental).tasks
+    }
+
+    data class HomeworkReply(val tasks: List<Homework>?, val status: Int)
+    suspend fun homeworkSnapshot(account: Account, date: LocalDate, token: String, supplemental: List<Homework>? = null): HomeworkReply {
         val primary = if (account.schoolId.isBlank()) null else {
             try {
                 parseHomework(fetch("Домашние задания",
@@ -339,7 +348,7 @@ class DnevnikApi(
                 null
             }
         }
-        var tasks = mergeHomework(primary, supplemental) ?: return null
+        var tasks = mergeHomework(primary, supplemental) ?: return HomeworkReply(null, 404)
         val missing = tasks.filter(Homework::hasUnresolvedFiles).map(Homework::id).filter { it.toLongOrNull() != null }
         for (batch in missing.chunked(25)) {
             val extra = try {
@@ -350,7 +359,7 @@ class DnevnikApi(
             } ?: break
             tasks = mergeHomework(tasks, extra).orEmpty()
         }
-        return tasks
+        return HomeworkReply(tasks, if (primary == null) 206 else 200)
     }
 
     suspend fun homeworkByIds(ids: List<String>, token: String): List<Homework>? {

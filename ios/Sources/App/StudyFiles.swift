@@ -21,9 +21,21 @@ enum StudyFiles {
         let url = try folder(owner)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
+    private static func sha256(_ url: URL) throws -> SHA256.Digest {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        while let bytes = try handle.read(upToCount: 64 * 1024), !bytes.isEmpty { hash.update(data: bytes) }
+        return hash.finalize()
+    }
     static func save(_ source: URL, name: String, owner: String) throws -> URL {
         let attributes = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard attributes.isRegularFile == true, let size = attributes.fileSize, Int64(size) <= limit else { throw StudyFileError.invalidFile }
+        let matching = list(owner).filter { (try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) == size }
+        if !matching.isEmpty {
+            let hash = try sha256(source)
+            if let existing = matching.first(where: { (try? sha256($0)) == hash }) { return existing }
+        }
         let forbidden = CharacterSet(charactersIn: "/\\:").union(.controlCharacters)
         let cleaned = name.components(separatedBy: forbidden).joined(separator: "_").trimmingCharacters(in: .whitespacesAndNewlines)
         let safe = cleaned.isEmpty || cleaned == "." || cleaned == ".." ? "Вложение" : cleaned
@@ -34,6 +46,10 @@ enum StudyFiles {
         let filename = stem + ext
         let dir = try folder(owner).appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var root = try folder(owner)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try root.setResourceValues(values)
         do {
             let target = dir.appendingPathComponent(filename)
             try FileManager.default.copyItem(at: source, to: target)
@@ -119,6 +135,47 @@ enum StudyFileError: LocalizedError, Equatable {
 
     @Published private(set) var transfers = [Transfer]()
     private var jobs = [String: Task<Void, Never>]()
+    private var loadedOwners = Set<String>()
+    private struct TransferRecord: Codable {
+        let id: String
+        let file: Attachment
+        let state: String
+        var relative: String?
+    }
+    func restore(_ owner: String) {
+        guard loadedOwners.insert(owner).inserted,
+              let root = try? StudyFiles.folder(owner),
+              let bytes = try? Data(contentsOf: root.appendingPathComponent("transfers.json")),
+              let rows = try? JSONDecoder().decode([TransferRecord].self, from: bytes) else { return }
+        for row in rows {
+            var state = State.failed("Загрузка прервана. Нажми «Повторить».")
+            if row.state == "saved", let relative = row.relative {
+                let file = root.appendingPathComponent(relative).standardizedFileURL
+                if file.path.hasPrefix(root.standardizedFileURL.path + "/"), FileManager.default.fileExists(atPath: file.path) { state = .saved(file) }
+            } else if row.state == "cancelled" { state = .cancelled }
+            transfers.append(Transfer(id: row.id, owner: owner, file: row.file, state: state))
+        }
+    }
+    private func persist(_ owner: String) {
+        guard let root = try? StudyFiles.folder(owner) else { return }
+        let rows = transfers.filter { $0.owner == owner }.prefix(100).map { transfer -> TransferRecord in
+            switch transfer.state {
+            case .saved(let url):
+                return TransferRecord(id: transfer.id, file: transfer.file, state: "saved", relative: url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent)
+            case .running: return TransferRecord(id: transfer.id, file: transfer.file, state: "running")
+            case .failed: return TransferRecord(id: transfer.id, file: transfer.file, state: "failed")
+            case .cancelled: return TransferRecord(id: transfer.id, file: transfer.file, state: "cancelled")
+            }
+        }
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            var folder = root
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try folder.setResourceValues(values)
+            try JSONEncoder().encode(rows).write(to: root.appendingPathComponent("transfers.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {}
+    }
 
     func transfer(_ file: Attachment, _ owner: String) -> Transfer? {
         transfers.first { $0.owner == owner && $0.file.url == file.url }
@@ -132,12 +189,13 @@ enum StudyFileError: LocalizedError, Equatable {
         }
         let id = UUID().uuidString
         transfers.insert(Transfer(id: id, owner: owner, file: file), at: 0)
+        persist(owner)
         jobs[id] = Task {
             defer { jobs[id] = nil }
             do {
                 let progress: @Sendable (Double?) -> Void = { [weak self] fraction in
                     Task { @MainActor in
-                        guard let self, self.jobs[id] != nil else { return }
+                        guard let self, self.jobs[id] != nil, let transfer = self.transfers.first(where: { $0.id == id }), case .running = transfer.state else { return }
                         self.update(id, .running(fraction))
                     }
                 }
@@ -159,11 +217,13 @@ enum StudyFileError: LocalizedError, Equatable {
     func clear(_ owner: String) {
         for transfer in transfers where transfer.owner == owner { cancel(transfer.id) }
         transfers.removeAll { $0.owner == owner }
+        loadedOwners.remove(owner)
     }
 
     private func update(_ id: String, _ state: State) {
         guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
         transfers[index].state = state
+        if case .running = state {} else { persist(transfers[index].owner) }
     }
 }
 

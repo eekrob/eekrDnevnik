@@ -47,4 +47,10 @@ class AcademicCoreTest {
         assertEquals(GlassLevel.STATIC, glassLevel(35, true, "automatic", "Automatic", true))
         assertEquals(GlassLevel.CLASSIC, glassLevel(35, false, "automatic", "Automatic", false))
     }
+    @Test fun quietHoursOverMidnight() {
+        val zone = ZoneId.of("Asia/Omsk")
+        fun at(text: String) = LocalDateTime.parse(text).atZone(zone).toInstant()
+        assertEquals(at("2026-09-08T07:00"), NotificationEngine.quietEnd(at("2026-09-07T23:45"), zone, 22, 7))
+        assertNull(NotificationEngine.quietEnd(at("2026-09-08T12:00"), zone, 22, 7))
+    }
 }

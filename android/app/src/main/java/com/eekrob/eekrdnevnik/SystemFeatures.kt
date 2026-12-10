@@ -95,13 +95,32 @@ object Notifications {
         try { NotificationManagerCompat.from(context).notify(id, notification) } catch (_: SecurityException) {}
     }
 
-    fun events(context: Context, events: List<AcademicEvent>, prefs: Preferences) {
+    fun events(context: Context, events: List<AcademicEvent>, state: AppState) {
+        val prefs = state.prefs
         if (!prefs.notifications || prefs.quiet) return
-        events.filter { it.category in prefs.enabledEvents }.forEach { event ->
-            notice(context, event.id.hashCode(), event.title,
-                if (prefs.hideEventDetails || prefs.biometric) "Открой eekrDnevnik для подробностей" else event.detail,
-                "events/" + Uri.encode(event.id))
+        val allowed = events.filter { it.category in prefs.enabledEvents }
+        val grades = allowed.filter { it.category == EventCategory.GRADES }
+        val grouped = if (prefs.groupGradeNotifications && grades.size > 1) grades else emptyList()
+        val notices = allowed.filter { it !in grouped }.map { listOf(it) } + if (grouped.isEmpty()) emptyList() else grouped.chunked(40)
+        val delayedUntil = NotificationEngine.quietEnd(Instant.now(), state.zoneId(), prefs.quietStart, prefs.quietEnd)
+        notices.forEach { group ->
+            if (delayedUntil != null) {
+                val owner = state.account?.cacheKey ?: return@forEach
+                val ids = group.map(AcademicEvent::id).toTypedArray()
+                val request = OneTimeWorkRequestBuilder<AcademicNoticeWorker>().addTag("academic-notice")
+                    .setInputData(workDataOf("owner" to owner, "ids" to ids))
+                    .setInitialDelay((delayedUntil.toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(1000), TimeUnit.MILLISECONDS).build()
+                WorkManager.getInstance(context).enqueueUniqueWork("academic-" + ids.first(), ExistingWorkPolicy.KEEP, request)
+            } else postAcademic(context, group, prefs)
         }
+    }
+    fun postAcademic(context: Context, events: List<AcademicEvent>, prefs: Preferences) {
+        val first = events.firstOrNull() ?: return
+        val multiple = events.size > 1
+        notice(context, first.id.hashCode(), if (multiple) "Изменения оценок" else first.title,
+            if (prefs.hideEventDetails || prefs.biometric) "Открой eekrDnevnik для подробностей"
+            else if (multiple) "Записей: ${events.size}" else first.detail,
+            if (multiple) "events" else "events/" + Uri.encode(first.id))
     }
 
     fun startLive(context: Context, state: AppState, homework: Boolean = false) {
@@ -162,6 +181,7 @@ object Notifications {
 
     fun clear(context: Context) {
         WorkManager.getInstance(context).cancelAllWorkByTag(REMINDER_TAG)
+        WorkManager.getInstance(context).cancelAllWorkByTag("academic-notice")
         NotificationManagerCompat.from(context).cancelAll()
     }
 
@@ -237,26 +257,27 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
             return Result.success()
         val at = inputData.getLong("at", 0)
         if (System.currentTimeMillis() - at > 35 * 60_000) return Result.success()
+        val silent = state.prefs.quiet || NotificationEngine.quietEnd(Instant.now(), state.zoneId(), state.prefs.quietStart, state.prefs.quietEnd) != null
         val id = inputData.getString("id")
         val kind = inputData.getString("kind")
         if (kind == "homework") {
             state.data.tasks.firstOrNull { it.id == id && it.id !in state.data.done }?.let {
-                Notifications.notice(applicationContext, "due-$id".hashCode(), "Срок задания", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.subject, "homework", state.prefs.quiet)
+                Notifications.notice(applicationContext, "due-$id".hashCode(), "Срок задания", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.subject, "homework", silent)
             }
         } else if (kind == "personal") {
             state.data.study.reminders.firstOrNull { it.id == id && it.deadline == at }?.let {
-                Notifications.notice(applicationContext, "personal-$id".hashCode(), "Учебное напоминание", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.title, "homework", state.prefs.quiet)
+                Notifications.notice(applicationContext, "personal-$id".hashCode(), "Учебное напоминание", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.title, "homework", silent)
             }
         } else if (kind == "timer") {
             if (state.data.study.timerEnd == at) Notifications.notice(applicationContext, "homework-timer".hashCode(),
-                "Таймер задания", "Время вышло", "homework", state.prefs.quiet)
+                "Таймер задания", "Время вышло", "homework", silent)
         } else {
             val lesson = state.data.lessons.firstOrNull { it.id == id && !it.cancelled } ?: return Result.success()
             val zone = state.zoneId()
             val desired = if (kind == "start") lesson.startAt(zone) else lesson.endAt(zone)
             if (desired != null && desired.minusSeconds(state.prefs.leadMinutes * 60L).toEpochMilli() == at && desired.isAfter(Instant.now()))
                 Notifications.notice(applicationContext, "$kind-$id".hashCode(),
-                    if (kind == "start") "Скоро начало занятия" else "Скоро конец занятия", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else lesson.name, "schedule", state.prefs.quiet)
+                    if (kind == "start") "Скоро начало занятия" else "Скоро конец занятия", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else lesson.name, "schedule", silent)
         }
         return Result.success()
     }
@@ -266,5 +287,19 @@ object NetworkStatus {
     fun wifi(context: Context): Boolean {
         val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
         return manager.getNetworkCapabilities(manager.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+    }
+}
+
+
+class AcademicNoticeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val state = applicationContext.dnevnik.state.first { it.ready }
+        if (state.account?.cacheKey != inputData.getString("owner") || !state.prefs.notifications || state.prefs.quiet) return Result.success()
+        val ids = inputData.getStringArray("ids").orEmpty().toSet()
+        val events = state.data.events.filter { it.id in ids && !it.archived && !it.read && it.category in state.prefs.enabledEvents }
+        if (NotificationEngine.quietEnd(Instant.now(), state.zoneId(), state.prefs.quietStart, state.prefs.quietEnd) == null) {
+            Notifications.postAcademic(applicationContext, events, state.prefs)
+        }
+        return Result.success()
     }
 }

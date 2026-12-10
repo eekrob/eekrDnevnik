@@ -365,12 +365,13 @@ struct SettingsScreen: View {
         }
     }
     private var dashboardOrder: some View {
-        let labels = ["live": "Текущее занятие", "schedule": "Учебный день", "changes": "Изменения", "grades": "Оценки", "homework": "Задания", "events": "События", "sync": "Синхронизация"]
+        let labels = dashboardBlockLabels
         let items = store.prefs.dashboard
         let displayed = items + labels.keys.filter { !items.contains($0) }.sorted()
         return VStack {
             ForEach(displayed, id: \.self) { key in
                 HStack {
+                    Image(systemName: "line.3.horizontal").foregroundStyle(palette.muted).draggable(key)
                     Toggle(labels[key] ?? key, isOn: Binding(get: { store.prefs.dashboard.contains(key) }, set: { enabled in
                         store.configure { if enabled { $0.dashboard.append(key) } else { $0.dashboard.removeAll { $0 == key } } }
                     }))
@@ -383,8 +384,16 @@ struct SettingsScreen: View {
                             Image(systemName: "chevron.up")
                         }.buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Поднять блок")
                     }
+                }.dropDestination(for: String.self) { keys, _ in
+                    guard let source = keys.first, let from = items.firstIndex(of: source), let to = items.firstIndex(of: key) else { return false }
+                    store.configure { prefs in
+                        let item = prefs.dashboard.remove(at: from)
+                        prefs.dashboard.insert(item, at: to)
+                    }
+                    return true
                 }
             }
+            Button("Стандартное расположение") { store.configure { $0.dashboard = standardDashboard } }.buttonStyle(EekrButtonStyle())
         }
     }
     private func binding<T>(_ path: WritableKeyPath<Preferences, T>) -> Binding<T> {

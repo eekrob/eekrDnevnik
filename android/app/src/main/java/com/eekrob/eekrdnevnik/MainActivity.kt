@@ -17,6 +17,9 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -337,6 +340,7 @@ class MainActivity : FragmentActivity() {
                             data.tasks.filter { it.id !in data.done }.take(3).forEach { Caption("${it.subject} · ${it.date}") }
                         }
                     }
+                    else -> item { ExtraDashboardBlock(block, state, now, day) { route.value = it } }
                 }
             }
             item {
@@ -722,9 +726,25 @@ val LocalNavSpace = compositionLocalOf { 0.dp }
 internal fun formatAverage(value: Double) = "%.2f".format(Locale.forLanguageTag("ru"), value)
 
 @Composable fun DashboardOrder(prefs: Preferences, change: (List<String>) -> Unit) {
-    val keys = linkedMapOf("live" to "Текущее занятие", "schedule" to "Учебный день", "changes" to "Изменения", "grades" to "Оценки", "homework" to "Задания", "events" to "События", "sync" to "Синхронизация")
-    (prefs.dashboard + keys.keys.filterNot(prefs.dashboard::contains)).forEach { key ->
+    val keys = dashboardBlockLabels
+    val rowHeight = with(LocalDensity.current) { 56.dp.toPx() }
+    (prefs.dashboard.filter { it in keys } + keys.keys.filterNot(prefs.dashboard::contains)).forEach { key ->
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (key in prefs.dashboard) {
+                Icon(Icons.Outlined.DragHandle, contentDescription = "Перетащить блок", modifier = Modifier.size(24.dp)
+                    .pointerInput(prefs.dashboard, key) {
+                        var distance = 0f
+                        detectDragGesturesAfterLongPress(onDragStart = { distance = 0f }, onDragEnd = {
+                            val from = prefs.dashboard.indexOf(key)
+                            val to = (from + (distance / rowHeight).toInt()).coerceIn(0, prefs.dashboard.lastIndex)
+                            if (from >= 0 && to != from) {
+                                val values = prefs.dashboard.toMutableList()
+                                values.add(to, values.removeAt(from))
+                                change(values)
+                            }
+                        }) { pointer, drag -> pointer.consume(); distance += drag.y }
+                    })
+            }
             Checkbox(key in prefs.dashboard, { active -> change(if (active) prefs.dashboard + key else prefs.dashboard - key) })
             Text(keys.getValue(key), Modifier.weight(1f))
             val index = prefs.dashboard.indexOf(key)
@@ -740,4 +760,5 @@ internal fun formatAverage(value: Double) = "%.2f".format(Locale.forLanguageTag(
             }) { Icon(Icons.Outlined.KeyboardArrowUp, "Поднять блок") }
         }
     }
+    EekrButton("Стандартное расположение") { change(standardDashboard) }
 }

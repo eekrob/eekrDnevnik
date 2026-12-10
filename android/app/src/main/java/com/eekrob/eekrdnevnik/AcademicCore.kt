@@ -82,7 +82,7 @@ object EventEngine {
 fun Snapshot.section(section: SyncSection) = syncSections[section.key] ?: SectionSync()
 fun Snapshot.record(section: SyncSection, at: Long, status: Int, from: String? = null, to: String? = null): Snapshot {
     val info = section(section)
-    val next = if (status in 200..299) SectionSync(at, at, status, from, to) else info.copy(attempted = at, status = status)
+    val next = if (status == 200) SectionSync(at, at, status, from, to) else info.copy(attempted = at, status = status)
     return copy(syncSections = syncSections + (section.key to next))
 }
 fun Snapshot.appendEvents(incoming: List<AcademicEvent>, at: Long, retention: Int) = copy(events =
@@ -107,3 +107,61 @@ fun journalCSV(rows: List<JournalRow>): String {
     }
     return "\uFEFF" + table.joinToString("\r\n", postfix = "\r\n") { row -> row.joinToString(";", transform = ::quote) }
 }
+
+val dashboardBlockLabels = linkedMapOf(
+    "live" to "Текущее занятие и таймер", "schedule" to "Учебный день", "changes" to "Изменения",
+    "grades" to "Успеваемость", "homework" to "Задания", "events" to "События", "sync" to "Синхронизация",
+    "current" to "Текущая пара", "next" to "Следующая пара", "endTimer" to "До конца занятия", "startTimer" to "До начала занятия",
+    "break" to "Перемена", "lessonProgress" to "Прогресс занятия", "dayProgress" to "Прогресс дня", "remaining" to "Оставшиеся пары",
+    "today" to "Расписание сегодня", "tomorrow" to "Расписание завтра", "nextDay" to "Ближайший учебный день",
+    "average" to "Средний балл", "final" to "Итоговые оценки", "rank" to "Рейтинг", "attendance" to "Посещаемость", "goals" to "Учебные цели"
+)
+val standardDashboard = listOf("live","schedule","changes","grades","homework","events")
+
+object NotificationEngine {
+    fun quietEnd(now: java.time.Instant, zone: java.time.ZoneId, start: Int?, end: Int?): java.time.Instant? {
+        if (start == null || end == null || start !in 0..23 || end !in 0..23 || start == end) return null
+        val day = now.atZone(zone).toLocalDate()
+        val startTime = day.atTime(start, 0).atZone(zone).toInstant()
+        val endTime = day.atTime(end, 0).atZone(zone).toInstant()
+        return if (start < end) endTime.takeIf { now >= startTime && now < it }
+        else when { now < endTime -> endTime; now >= startTime -> day.plusDays(1).atTime(end, 0).atZone(zone).toInstant(); else -> null }
+    }
+}
+
+fun analyticsEvents(previous: PeriodAnalytics?, incoming: PeriodAnalytics, period: ReportingPeriod, at: Long): List<AcademicEvent> = buildList {
+    if (previous == null) return@buildList
+    if (previous.final != null && incoming.final != null) {
+        val old = previous.final.associateBy(Grade::id)
+        incoming.final.filter { it.id.isNotBlank() && it.id.all(Char::isDigit) }.forEach { grade ->
+            val prior = old[grade.id]
+            if (prior?.value != grade.value) add(AcademicEvent("final-${period.id}-$at-${grade.id}", EventCategory.GRADES, grade.id,
+                if (prior == null) "Итоговая оценка" else "Итоговая оценка изменена",
+                grade.subject + " · " + (prior?.let { "${it.value} → " } ?: "") + grade.value, at, grade.date, prior?.value, grade.value))
+        }
+    }
+    if (previous.marks != null && incoming.marks != null && incoming.marks.map(Grade::id).toSet().containsAll(previous.marks.map(Grade::id))) {
+        val before = average(previous.marks)
+        val after = average(incoming.marks)
+        if (before != null && after != null && kotlin.math.abs(before - after) >= .005) add(AcademicEvent("average-${period.id}-$at",
+            EventCategory.GRADES, period.id, if (after > before) "Средний балл вырос" else "Средний балл снизился",
+            period.name + " · расчёт по кэшу", at, before = "%.2f".format(java.util.Locale.ROOT, before), after = "%.2f".format(java.util.Locale.ROOT, after)))
+    }
+    if (previous.ranks != null && incoming.ranks != null) {
+        val old = previous.ranks.associateBy(GroupRank::id)
+        incoming.ranks.forEach { rank ->
+            val past = old[rank.id]
+            if (past != null && past.position != rank.position) add(AcademicEvent("rank-${period.id}-$at-${rank.id}", EventCategory.GRADES,
+                rank.id, "Изменилось место в группе", rank.subject, at, before = "${past.position} из ${past.participants}", after = "${rank.position} из ${rank.participants}"))
+        }
+    }
+    if (previous.attendance != null && incoming.attendance != null && previous.attendance != incoming.attendance && previous.attendance.values.sum() <= incoming.attendance.values.sum()) {
+        fun format(counts: Map<String, Int>) = counts.toSortedMap().entries.joinToString(", ") { "${it.key}: ${it.value}" }
+        add(AcademicEvent("attendance-${period.id}-$at", EventCategory.ATTENDANCE, period.id, "Изменилась статистика посещаемости",
+            period.name, at, before = format(previous.attendance), after = format(incoming.attendance)))
+    }
+}
+fun PeriodAnalytics.merge(incoming: PeriodAnalytics) = PeriodAnalytics(
+    incoming.marks?.let { mergeGrades(marks.orEmpty(), it) } ?: marks,
+    incoming.final?.let { mergeGrades(final.orEmpty(), it) } ?: final, incoming.attendance ?: attendance, incoming.ranks ?: ranks
+)

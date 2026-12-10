@@ -15,7 +15,7 @@ def luminance(rgb):
     return sum(value * weight for value, weight in zip(linear, [.2126, .7152, .0722]))
 
 
-for name, preset in tokens["themes"].items():
+for name, preset in {**tokens["themes"], "baseDark": {"appearance":"dark"}, "baseLight": {"appearance":"light"}}.items():
     assert preset["appearance"] in {"light", "dark"}, name
     palette = tokens[preset["appearance"]] | preset
     for background in ["background", "surface", "raised"]:

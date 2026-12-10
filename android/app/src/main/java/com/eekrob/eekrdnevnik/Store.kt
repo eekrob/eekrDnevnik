@@ -151,6 +151,7 @@ class DnevnikStore(private val context: Context) {
             account != null -> decode<Snapshot>(db.snapshot(account.cacheKey)?.json)?.withoutDemoData() ?: Snapshot()
             else -> Snapshot()
         }
+        (account?.id ?: if (manual) "manual" else null)?.let { downloads.restore(it) }
         mutable.value = mutable.value.copy(ready = true, account = account, accounts = accounts, demo = demo, manual = manual,
             data = data, busy = false, status = if (account?.groupId?.isBlank() == true) "Дневник.ру не вернул доступную учебную группу" else "",
             diagnostic = api.diagnostics(), offline = false)
@@ -265,7 +266,9 @@ class DnevnikStore(private val context: Context) {
         val fetchGrades = date == null && (section == null || section == SyncSection.GRADES) && (force || initial.data.section(SyncSection.GRADES).due(now, interval))
         val fetchHomework = date == null && (section == null || section == SyncSection.HOMEWORK || section == SyncSection.ATTACHMENTS) && (force || initial.data.section(SyncSection.HOMEWORK).due(now, interval))
         val extras = fetchGrades || fetchHomework
-        if (weeks.isEmpty() && !extras) {
+        val fetchPeriods = date == null && section == null && (force || initial.data.section(SyncSection.PERIODS).due(now, 21_600_000))
+        val fetchAnalytics = date == null && section == null && (force || initial.data.section(SyncSection.ANALYTICS).due(now, if (syncMode == "economy") 43_200_000 else 3_600_000))
+        if (weeks.isEmpty() && !extras && !fetchPeriods && !fetchAnalytics) {
             if (zoneChanged) {
                 Notifications.plan(context, initial)
                 Notifications.updateLive(context, initial)
@@ -337,11 +340,12 @@ class DnevnikStore(private val context: Context) {
                 if (fetchHomework && errors.none { it.status in listOf(0, 401, 429) }) {
                     attempted = true
                     try {
-                        val found = api.homework(account, today, token, home)
+                        val reply = api.homeworkSnapshot(account, today, token, home)
+                        val found = reply.tasks
                         if (found != null) {
-                            events += EventEngine.homework(data.homework, found, data.section(SyncSection.HOMEWORK), now)
+                            if (reply.status == 200) events += EventEngine.homework(data.homework, found, data.section(SyncSection.HOMEWORK), now)
                             data = data.copy(homework = mergeHomework(found, data.homework).orEmpty())
-                                .record(SyncSection.HOMEWORK, now, 200, today.toString(), today.plusDays(6).toString())
+                                .record(SyncSection.HOMEWORK, now, reply.status, today.toString(), today.plusDays(6).toString())
                                 .record(SyncSection.ATTACHMENTS, now, if (found.any(Homework::hasUnresolvedFiles)) 206 else 200)
                             observed = true
                         } else data = data.record(SyncSection.HOMEWORK, now, 404)
@@ -349,6 +353,33 @@ class DnevnikStore(private val context: Context) {
                         data = data.record(SyncSection.HOMEWORK, now, e.status)
                         errors += e
                     }
+                }
+            }
+            if (fetchPeriods && errors.none { it.status in listOf(0, 401, 429) }) {
+                attempted = true
+                try {
+                    data = data.copy(reportingPeriods = api.periods(account, token)).record(SyncSection.PERIODS, now, 200)
+                    observed = true
+                } catch (e: ApiFailure) {
+                    data = data.record(SyncSection.PERIODS, now, e.status)
+                    errors += e
+                }
+            }
+            val period = data.reportingPeriods.lastOrNull { today.toString() in it.start..it.end }
+            if (fetchAnalytics && period != null && errors.none { it.status in listOf(0, 401, 429) }) {
+                attempted = true
+                try {
+                    val report = api.analytics(account, period, today.toString(), data.lessons, token)
+                    val old = data.analytics[period.id]
+                    events += analyticsEvents(old, report, period, now)
+                    data = data.copy(analytics = data.analytics + (period.id to (old ?: PeriodAnalytics()).merge(report)))
+                        .record(SyncSection.ANALYTICS, now, if (report.marks != null && report.final != null && report.attendance != null && report.ranks != null) 200 else 206)
+                        .record(SyncSection.FINAL, now, if (report.final != null) 200 else 206)
+                        .record(SyncSection.ATTENDANCE, now, if (report.attendance != null) 200 else 206)
+                    observed = true
+                } catch (e: ApiFailure) {
+                    data = data.record(SyncSection.ANALYTICS, now, e.status)
+                    errors += e
                 }
             }
             if (observed || attempted) {
@@ -363,7 +394,7 @@ class DnevnikStore(private val context: Context) {
             if (observed || zoneChanged) {
                 val state = mutable.value
                 Notifications.plan(context, state)
-                Notifications.events(context, events, state.prefs)
+                Notifications.events(context, events, state)
                 DnevnikWidget().updateAllSafely(context)
                 Notifications.updateLive(context, mutable.value)
             }
@@ -499,7 +530,7 @@ class DnevnikStore(private val context: Context) {
             (value.zone.isNotBlank() && value.zone !in java.time.ZoneId.getAvailableZoneIds()) ||
             (value.accent.isNotBlank() && !value.accent.matches(Regex("[0-9a-fA-F]{6}")))) return false
         updatePrefs { value.copy(biometric = it.biometric, dashboard = value.dashboard.distinct().filter { key ->
-            key in setOf("live", "schedule", "changes", "grades", "homework", "events", "sync")
+            key in dashboardBlockLabels
         }) }
         return true
     }

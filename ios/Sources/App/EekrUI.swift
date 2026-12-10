@@ -44,13 +44,13 @@ struct EekrPalette {
         let source = defaults.merging(preset) { _, value in value }
         let size = Self.tokens["geometry"] as? [String: Double] ?? [:]
         func color(_ name: String, _ fallback: String) -> Color { Color(eekrHex: source[name] ?? fallback) }
-        background = preferences.theme == "eekr AMOLED" ? .black : color("background", "1C1B19")
-        surface = color("surface", "272522")
-        raised = color("raised", "322F29")
-        border = color("border", "453F34")
-        accent = preferences.accent.isEmpty ? color("accent", "EED5A0") : Color(eekrHex: preferences.accent)
-        let hex = preferences.accent.isEmpty ? (source["accent"] ?? "EED5A0") : preferences.accent
-        let rgb = UInt32(hex, radix: 16) ?? 0xEED5A0
+        background = preferences.theme == "eekr AMOLED" ? .black : color("background", "17181C")
+        surface = color("surface", "22242A")
+        raised = color("raised", "2F323A")
+        border = color("border", "484C56")
+        accent = preferences.accent.isEmpty ? color("accent", "FF8886") : Color(eekrHex: preferences.accent)
+        let hex = preferences.accent.isEmpty ? (source["accent"] ?? "FF8886") : preferences.accent
+        let rgb = UInt32(hex, radix: 16) ?? 0xFF8886
         func channel(_ shift: UInt32) -> Double {
             let v = Double((rgb >> shift) & 255) / 255
             return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
@@ -58,8 +58,8 @@ struct EekrPalette {
         let luminance = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
         onAccent = luminance > 0.179 ? .black : .white
         motion = preferences.motion
-        text = color("text", "F1E2BF")
-        muted = color("muted", "BCB29C")
+        text = color("text", "F4F4F6")
+        muted = color("muted", "BCC0C9")
         success = color("success", "B4CE96")
         warning = color("warning", "F4B091")
         error = color("error", "FF8886")
@@ -75,7 +75,7 @@ struct EekrPalette {
 
 extension Color {
     init(eekrHex hex: String) {
-        let value = UInt32(hex, radix: 16) ?? 0xEED5A0
+        let value = UInt32(hex, radix: 16) ?? 0xFF8886
         self.init(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
     }
 }

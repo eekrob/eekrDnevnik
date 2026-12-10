@@ -51,4 +51,10 @@ final class AcademicCoreTests: XCTestCase {
         XCTAssertEqual(data.events?.count, 1)
         XCTAssertEqual(gradeColorHex("4/5"), defaultGradeColors["other"])
     }
+    func testQuietHoursOverMidnight() throws {
+        let clock = StudyClock(zone: TimeZone(identifier: "Asia/Omsk")!)
+        let now = try XCTUnwrap(clock.at("2026-09-07", "23:45"))
+        XCTAssertEqual(NotificationEngine.quietEnd(now: now, clock: clock, start: 22, end: 7), clock.at("2026-09-08", "07:00"))
+        XCTAssertNil(NotificationEngine.quietEnd(now: try XCTUnwrap(clock.at("2026-09-08", "12:00")), clock: clock, start: 22, end: 7))
+    }
 }

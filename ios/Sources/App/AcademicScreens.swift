@@ -6,6 +6,19 @@ struct GradeCarousel: View {
     @Environment(\.eekr) private var palette
     @State private var selected: Grade?
     @State private var journal = false
+    private struct CardEntry: Identifiable {
+        let grade: Grade
+        let final: Bool
+        var id: String { (final ? "final-" : "grade-") + grade.id }
+    }
+    private var entries: [CardEntry] {
+        let today = store.clock.day(Date())
+        let period = store.data.reportingPeriods?.last { $0.start <= today && today <= $0.end }
+        let final = store.prefs.showFinalInCarousel != false ? period.flatMap { store.data.analytics?[$0.id]?.final } ?? [] : []
+        var seen = Set<String>()
+        return (store.data.grades.map { CardEntry(grade: $0, final: false) } + final.map { CardEntry(grade: $0, final: true) })
+            .filter { seen.insert($0.id).inserted }.sorted { $0.grade.date > $1.grade.date }
+    }
     var body: some View {
         EekrCard {
             HStack {
@@ -13,11 +26,12 @@ struct GradeCarousel: View {
                 Spacer()
                 Button("Все оценки") { journal = true }.buttonStyle(EekrButtonStyle())
             }
-            if store.data.grades.isEmpty { EekrCaption("Нет оценок в кэше") }
+            if entries.isEmpty { EekrCaption("Нет оценок в кэше") }
             else {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 10) {
-                        ForEach(Array(store.data.grades.prefix(max(1, min(100, store.prefs.carouselLimit ?? 12))))) { grade in
+                        ForEach(Array(entries.prefix(max(1, min(100, store.prefs.carouselLimit ?? 12))))) { entry in
+                            let grade = entry.grade
                             Button {
                                 if store.prefs.haptics { UISelectionFeedbackGenerator().selectionChanged() }
                                 selected = grade
@@ -33,8 +47,9 @@ struct GradeCarousel: View {
                                         }
                                     }
                                     Text(grade.subject).font(EekrType.body(14)).lineLimit(2)
-                                    EekrCaption(grade.date.isEmpty ? "Дата не указана" : String(grade.date.prefix(10)))
-                                    if let weight = grade.weight { EekrCaption("Вес · " + formattedAverage(weight)) }
+                                    if entry.final { EekrCaption("Итоговая", tone: palette.accent) }
+                                    if store.prefs.showGradeDate != false { EekrCaption(grade.date.isEmpty ? "Дата не указана" : String(grade.date.prefix(10))) }
+                                    if store.prefs.showGradeWeight != false, let weight = grade.weight { EekrCaption("Вес · " + formattedAverage(weight)) }
                                 }
                                 .padding(12).frame(width: 164, alignment: .leading)
                                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 16))
@@ -240,6 +255,9 @@ struct AcademicSettings: View {
             EekrMenu("Карточек на главной", value: "\(store.prefs.carouselLimit ?? 12)") {
                 ForEach([6, 12, 24, 48], id: \.self) { count in Button(String(count)) { store.configure { $0.carouselLimit = count } } }
             }
+            Toggle("Итоговые оценки", isOn: Binding(get: { store.prefs.showFinalInCarousel != false }, set: { v in store.configure { $0.showFinalInCarousel = v } }))
+            Toggle("Дата оценки", isOn: Binding(get: { store.prefs.showGradeDate != false }, set: { v in store.configure { $0.showGradeDate = v } }))
+            Toggle("Вес оценки", isOn: Binding(get: { store.prefs.showGradeWeight != false }, set: { v in store.configure { $0.showGradeWeight = v } }))
             EekrMenu("Цвет оценки", value: selectedColor) {
                 ForEach(["5","4","3","2","1","other"], id: \.self) { key in Button(key == "other" ? "Другие" : key) { selectedColor = key; colorValue = gradeColorHex(key, custom: store.prefs.gradeColors ?? [:]) } }
             }
@@ -254,6 +272,25 @@ struct AcademicSettings: View {
             EekrMenu("Хранить историю", value: "\(store.prefs.historyDays ?? 90) дней") {
                 ForEach([7, 30, 90, 180, 365], id: \.self) { days in Button("\(days) дней") { store.configure { $0.historyDays = days } } }
             }
+            EekrMenu("Профиль уведомлений", value: "Выбрать") {
+                Button("Все") { store.configure { $0.enabledEvents = EventCategory.allCases; $0.quiet = false } }
+                Button("Только расписание") { store.configure { $0.enabledEvents = [.schedule]; $0.quiet = false } }
+                Button("Только успеваемость") { store.configure { $0.enabledEvents = [.grades]; $0.quiet = false } }
+                Button("Только важное") { store.configure { $0.enabledEvents = [.schedule, .system]; $0.quiet = false } }
+                Button("Тихий режим") { store.configure { $0.quiet = true } }
+            }
+            Toggle("Тихие часы", isOn: Binding(get: { store.prefs.quietStart != nil && store.prefs.quietEnd != nil }, set: { active in
+                store.configure { $0.quietStart = active ? 22 : nil; $0.quietEnd = active ? 7 : nil }
+            }))
+            if let start = store.prefs.quietStart, let end = store.prefs.quietEnd {
+                EekrMenu("С", value: String(format: "%02d:00", start)) {
+                    ForEach(0..<24, id: \.self) { hour in Button(String(format: "%02d:00", hour)) { store.configure { $0.quietStart = hour } } }
+                }
+                EekrMenu("До", value: String(format: "%02d:00", end)) {
+                    ForEach(0..<24, id: \.self) { hour in Button(String(format: "%02d:00", hour)) { store.configure { $0.quietEnd = hour } } }
+                }
+            }
+            Toggle("Объединять новые оценки", isOn: Binding(get: { store.prefs.groupGradeNotifications == true }, set: { v in store.configure { $0.groupGradeNotifications = v } }))
             ForEach(EventCategory.allCases, id: \.self) { category in
                 Toggle("Уведомлять · " + category.label, isOn: Binding(get: { (store.prefs.enabledEvents ?? EventCategory.allCases).contains(category) }, set: { enabled in
                     store.configure { prefs in
@@ -266,6 +303,74 @@ struct AcademicSettings: View {
             }
             Toggle("Скрывать детали уведомлений", isOn: Binding(get: { store.prefs.hideEventDetails != false }, set: { value in store.configure { $0.hideEventDetails = value } }))
             Button("Тестовое уведомление") { Task { await StudyNotifications.test() } }.buttonStyle(EekrButtonStyle())
+        }
+    }
+}
+
+struct ExtraDashboardBlock: View {
+    @ObservedObject var store: DnevnikStore
+    let key: String
+    @Environment(\.eekr) private var palette
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timer in
+            let data = store.data
+            let clock = store.clock
+            let today = clock.day(timer.date)
+            let day = dayState(data.lessons, timer.date, clock)
+            let known = store.account == nil || data.weeks[clock.monday(today)] != nil
+            let period = data.reportingPeriods?.last { $0.start <= today && today <= $0.end }
+            let analytics = period.flatMap { data.analytics?[$0.id] }
+            EekrCard {
+                Text(dashboardBlockLabels[key] ?? key).font(EekrType.brand(14))
+                switch key {
+                case "current", "next", "nextDay":
+                    let focus = key == "current" ? day.current : key == "next" ? (day.next ?? day.nextDay) : day.nextDay
+                    if let focus {
+                        Text(focus.name).font(EekrType.brand(18))
+                        EekrCaption(focus.date + " · №\(focus.number) · " + focus.details)
+                    } else { EekrCaption(known ? "Нет подходящего занятия в кэше" : "Расписание не загружено") }
+                case "startTimer", "endTimer":
+                    let end = key == "startTimer" ? (day.next ?? day.nextDay)?.startAt(clock) : day.current?.endAt(clock)
+                    if let end, end > timer.date {
+                        Text(timerInterval: timer.date...end, countsDown: true).font(EekrType.brand(30)).monospacedDigit()
+                    } else { EekrCaption("Нет занятия с известным временем") }
+                case "break":
+                    if let minutes = day.breakMinutes { Text("\(minutes) мин").font(EekrType.brand(22)); EekrCaption(day.state) }
+                    else { EekrCaption("Длительность не определена") }
+                case "lessonProgress", "dayProgress":
+                    if known { EekrProgress(value: key == "lessonProgress" ? day.progress : day.dayProgress) }
+                    else { EekrCaption("Расписание не загружено") }
+                case "remaining":
+                    Text(known ? String(day.remaining) : "—").font(EekrType.brand(24))
+                case "today", "tomorrow":
+                    let date = key == "today" ? today : clock.shift(today, 1)
+                    let rows = data.lessons.filter { $0.date == date }
+                    if rows.isEmpty { EekrCaption(data.weeks[clock.monday(date)] == nil && store.account != nil ? "Расписание не загружено" : "Нет занятий") }
+                    ForEach(rows) { lesson in
+                        EekrCaption("№\(lesson.number) · " + lesson.name + " · " + lesson.start + (lesson.cancelled ? " · Отм." : ""), tone: lesson.cancelled ? palette.error : nil)
+                    }
+                    Button("Расписание") { store.route = "schedule" }.buttonStyle(EekrButtonStyle())
+                case "average":
+                    Text(average(analytics?.marks ?? data.grades).map(formattedAverage) ?? "—").font(EekrType.brand(28))
+                    EekrCaption("Расчёт по сохранённым данным")
+                case "final":
+                    if let rows = analytics?.final, !rows.isEmpty { ForEach(rows) { EekrCaption($0.subject + " · " + $0.value) } }
+                    else { EekrCaption("Нет доступных итогов в кэше") }
+                case "rank":
+                    if let rows = analytics?.ranks, !rows.isEmpty { ForEach(rows) { EekrCaption($0.subject + " · \($0.position) из \($0.participants)") } }
+                    else { EekrCaption("Рейтинг недоступен или не загружен") }
+                case "attendance":
+                    if let counts = analytics?.attendance, !counts.isEmpty {
+                        ForEach(counts.keys.sorted(), id: \.self) { status in EekrCaption(status + " · \(counts[status] ?? 0)") }
+                    } else { EekrCaption("Нет подтверждённых данных") }
+                case "goals":
+                    if let goals = data.study?.goals, !goals.isEmpty {
+                        ForEach(goals) { goal in EekrCaption(goal.title + " · \(goal.count)/\(goal.target)") }
+                    } else { EekrCaption("Учебные цели пока не созданы") }
+                    Button("Учебные инструменты") { store.route = "homework" }.buttonStyle(EekrButtonStyle())
+                default: EmptyView()
+                }
+            }
         }
     }
 }

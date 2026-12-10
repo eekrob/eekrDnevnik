@@ -58,9 +58,9 @@ private val directionKey = ActionParameters.Key<Int>("direction")
 
 internal val widgetNames = linkedMapOf("today" to "Сегодня", "tomorrow" to "Завтра", "week" to "Неделя",
     "current" to "Текущее занятие", "next" to "Следующее занятие", "timer" to "Таймер", "grades" to "Оценки",
-    "scheduleGrades" to "Расписание и оценки", "average" to "Средний балл", "homework" to "Задания", "changes" to "Изменения", "progress" to "Учебный день",
+    "scheduleGrades" to "Расписание и оценки", "average" to "Средний балл", "homework" to "Задания", "changes" to "Изменения", "events" to "Учебные события", "progress" to "Учебный день",
     "dashboard" to "Сводка")
-internal val widgetTones = linkedMapOf("" to "Цвет темы", "EED5A0" to "Фирменный", "B4CE96" to "Зелёный", "FF8886" to "Красный", "9DBBFF" to "Синий")
+internal val widgetTones = linkedMapOf("" to "Цвет темы", "EED5A0" to "Золотой", "B4CE96" to "Зелёный", "FF8886" to "Красный", "9DBBFF" to "Синий")
 internal data class WidgetRow(val label: String, val detail: String = "", val cancelled: Boolean = false, val compactDetail: String = "")
 
 class DnevnikWidgetReceiver : GlanceAppWidgetReceiver() { override val glanceAppWidget = DnevnikWidget() }
@@ -122,7 +122,7 @@ class DnevnikWidget : GlanceAppWidget() {
     val capacity = plan.capacity
     val total = pageCount(lines.size, capacity)
     val page = Math.floorMod(prefs[widgetPage] ?: 0, total)
-    val route = when (kind) { "grades", "average" -> "grades"; "homework" -> "homework"; "changes" -> "changes"; else -> "schedule" }
+    val route = when (kind) { "grades", "average" -> "grades"; "homework" -> "homework"; "changes" -> "changes"; "events" -> "events"; else -> "schedule" }
     val timer = day.target
     Column(GlanceModifier.fillMaxSize().background(background).appWidgetBackground().padding(padding.dp)
         .clickable(actionStartActivity(screenIntent(context, route)))) {
@@ -130,6 +130,11 @@ class DnevnikWidget : GlanceAppWidget() {
             Row(GlanceModifier.fillMaxWidth().height(header.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(widgetNames[kind] ?: "eekrDnevnik", modifier = GlanceModifier.defaultWeight(),
                     style = TextStyle(color = color, fontWeight = FontWeight.Bold, fontSize = 11.sp), maxLines = 1)
+                if (!tiny && state.linked && !state.prefs.biometric && state.account != null) {
+                    val last = state.data.lastSync
+                    val fresh = last > 0 && System.currentTimeMillis() - last < 3_600_000
+                    Text(if (fresh) "●" else "○", style = TextStyle(color = ColorProvider(if (fresh) p.success else p.warning), fontSize = 10.sp))
+                }
                 if (!tiny && canSwitch && state.linked && !state.prefs.biometric) {
                     Text("⇄", GlanceModifier.clickable(actionRunCallback<ToggleWidgetDay>()).padding(horizontal = 5.dp, vertical = 4.dp),
                         style = TextStyle(color = color, fontSize = 14.sp))
@@ -198,6 +203,7 @@ internal fun widgetRows(kind: String, state: AppState, date: LocalDate, now: Ins
         "grades" -> data.grades.map { WidgetRow("${it.value} · ${it.subject}", it.date.take(10)) }
         "average" -> listOfNotNull(average(data.grades)?.let { WidgetRow(formatAverage(it), "Средний балл") })
         "homework" -> data.tasks.filter { it.id !in data.done }.map { WidgetRow(it.subject, "${it.date} · ${it.text}") }
+        "events" -> data.events.filterNot(AcademicEvent::archived).map { WidgetRow(it.title, if (state.prefs.hideEventDetails) it.category.label else it.detail) }
         "changes" -> data.changes.map { WidgetRow(it.kinds.joinToString(), (it.after ?: it.before)?.name.orEmpty(), it.after?.cancelled == true) }
         else -> listOfNotNull(day.current?.row(), (day.next ?: day.untimed)?.row(),
             day.nextDay?.takeIf { day.untimed == null }?.row(),

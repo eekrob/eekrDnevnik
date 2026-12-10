@@ -222,11 +222,14 @@ actor DnevnikClient {
         let raw = try rows(response, "marks")
         guard raw.allSatisfy({ !$0.text("value", "textValue").isEmpty }) else { throw ApiFailure(status: 422, endpoint: "Оценки") }
         var names = Dictionary(lessons.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        if raw.contains(where: { ($0["subject"] as? Record)?.text("name").isEmpty != false && names[$0.id("lesson_str", "lesson")] == nil }),
-           let source = try await optionalRows("Предметы для оценок", "edu-groups/\(account.groupId)/lessons/\(begin)/\(date)T23:59:59", token, keys: ["lessons"]) {
-            for item in source {
-                if let name = (item["subject"] as? Record)?.text("name"), !name.isEmpty { names[item.identifier] = name }
-            }
+        if raw.contains(where: { ($0["subject"] as? Record)?.text("name").isEmpty != false && names[$0.id("lesson_str", "lesson")] == nil }) {
+            do {
+                if let source = try await optionalRows("Предметы для оценок", "edu-groups/\(account.groupId)/lessons/\(begin)/\(date)T23:59:59", token, keys: ["lessons"]) {
+                    for item in source {
+                        if let name = (item["subject"] as? Record)?.text("name"), !name.isEmpty { names[item.identifier] = name }
+                    }
+                }
+            } catch let failure as ApiFailure where failure.status != 401 {}
         }
         var seen = Set<String>()
         let result = raw.compactMap { mark -> Grade? in
@@ -292,7 +295,7 @@ actor DnevnikClient {
 
     private func limited<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T? {
         do { return try await operation() }
-        catch let failure as ApiFailure where [403, 404, 422].contains(failure.status) { return nil }
+        catch let failure as ApiFailure where ![401, 429].contains(failure.status) { return nil }
     }
 
     private func finalGrades(_ account: Account, _ period: ReportingPeriod, _ token: String) async throws -> [Grade] {
@@ -353,6 +356,11 @@ actor DnevnikClient {
 
     func homework(_ account: Account, _ date: String, _ clock: StudyClock, _ token: String,
                   supplemental: [Homework]? = nil) async throws -> [Homework]? {
+        try await homeworkSnapshot(account, date, clock, token, supplemental: supplemental).tasks
+    }
+
+    func homeworkSnapshot(_ account: Account, _ date: String, _ clock: StudyClock, _ token: String,
+                          supplemental: [Homework]? = nil) async throws -> (tasks: [Homework]?, status: Int) {
         var primary: [Homework]? = nil
         if !account.schoolId.isEmpty {
             let end = clock.shift(date, 6)
@@ -362,7 +370,7 @@ actor DnevnikClient {
                 primary = try parseHomework(response)
             } catch let failure as ApiFailure where supplemental != nil && [403, 404, 422].contains(failure.status) {}
         }
-        guard var tasks = mergeHomework(primary, supplemental) else { return nil }
+        guard var tasks = mergeHomework(primary, supplemental) else { return (nil, 404) }
         let missing = tasks.filter(\.hasUnresolvedFiles).map(\.id).filter { Int64($0) != nil }
         for offset in stride(from: 0, to: missing.count, by: 25) {
             let ids = missing.dropFirst(offset).prefix(25)
@@ -373,7 +381,7 @@ actor DnevnikClient {
                 break
             }
         }
-        return tasks
+        return (tasks, primary == nil ? 206 : 200)
     }
 
     func homeworkByIDs(_ ids: [String], _ token: String) async throws -> [Homework]? {
