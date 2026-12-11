@@ -226,8 +226,15 @@ object NotificationEngine {
     }
 }
 
-fun analyticsEvents(previous: PeriodAnalytics?, incoming: PeriodAnalytics, period: ReportingPeriod, at: Long): List<AcademicEvent> = buildList {
+fun analyticsEvents(previous: PeriodAnalytics?, incoming: PeriodAnalytics, period: ReportingPeriod, at: Long, recentFrom: String? = null): List<AcademicEvent> = buildList {
     if (previous == null) return@buildList
+    if (recentFrom != null && previous.marksComplete == true && previous.marks != null && incoming.marks != null &&
+        previous.marksFrom != null && previous.marksTo != null && incoming.marksFrom != null && incoming.marksTo != null) {
+        val baseline = SectionSync(at, (at-1).coerceAtLeast(1), 200, previous.marksFrom, previous.marksTo, true)
+        addAll(EventEngine.grades(previous.marks, incoming.marks, baseline, at, incoming.marksFrom, incoming.marksTo, incoming.marksComplete == true)
+            .filter { event -> event.date?.take(10)?.let { it < recentFrom } == true })
+    }
+
     if (previous.final != null && incoming.final != null) {
         val old = previous.final.associateBy(Grade::id)
         incoming.final.filter { it.id.isNotBlank() && it.id.all(Char::isDigit) }.forEach { grade ->
@@ -237,7 +244,8 @@ fun analyticsEvents(previous: PeriodAnalytics?, incoming: PeriodAnalytics, perio
                 grade.subject + " · " + (prior?.let { "${it.value} → " } ?: "") + grade.value, at, grade.date, prior?.value, grade.value))
         }
     }
-    if (previous.marks != null && incoming.marks != null && incoming.marks.map(Grade::id).toSet().containsAll(previous.marks.map(Grade::id))) {
+    if (previous.marks != null && incoming.marks != null && (incoming.marks.map(Grade::id).toSet().containsAll(previous.marks.map(Grade::id)) ||
+          (previous.marksComplete == true && incoming.marksComplete == true && previous.marksFrom == incoming.marksFrom && previous.marksTo == incoming.marksTo))) {
         val before = average(previous.marks)
         val after = average(incoming.marks)
         if (before != null && after != null && kotlin.math.abs(before - after) >= .005) add(AcademicEvent("average-${period.id}-$at",
@@ -269,12 +277,20 @@ fun analyticsEvents(previous: PeriodAnalytics?, incoming: PeriodAnalytics, perio
         }
     }
 }
-fun PeriodAnalytics.merge(incoming: PeriodAnalytics) = PeriodAnalytics(
-    incoming.marks?.let { mergeGrades(marks.orEmpty(), it) } ?: marks,
-    incoming.final?.let { mergeGrades(final.orEmpty(), it) } ?: final, incoming.attendance ?: attendance, incoming.ranks ?: ranks,
-    incoming.officialAverages ?: officialAverages, incoming.subjects ?: subjects,
-    incoming.attendanceRecords?.let { (it + attendanceRecords.orEmpty()).distinctBy(AttendanceRecord::lessonId) } ?: attendanceRecords
-)
+fun PeriodAnalytics.merge(incoming: PeriodAnalytics): PeriodAnalytics {
+    val comparable = incoming.marksComplete == true && marksComplete == true && marksFrom != null && marksTo != null &&
+        marksFrom == incoming.marksFrom && marksTo == incoming.marksTo
+    val old = marks.orEmpty().filter { mark ->
+        !comparable || mark.id.isEmpty() || !mark.id.all(Char::isDigit) || mark.date.take(10) !in marksFrom.orEmpty()..marksTo.orEmpty()
+    }
+    return PeriodAnalytics(incoming.marks?.let { mergeGrades(old, it) } ?: marks,
+        incoming.final?.let { mergeGrades(final.orEmpty(), it) } ?: final, incoming.attendance ?: attendance, incoming.ranks ?: ranks,
+        incoming.officialAverages ?: officialAverages, incoming.subjects ?: subjects,
+        incoming.attendanceRecords?.let { (it + attendanceRecords.orEmpty()).distinctBy(AttendanceRecord::lessonId) } ?: attendanceRecords,
+        if (incoming.marks != null) incoming.marksFrom else marksFrom,
+        if (incoming.marks != null) incoming.marksTo else marksTo,
+        if (incoming.marks != null) incoming.marksComplete else marksComplete)
+}
 
 fun nextSummary(now: java.time.Instant, zone: java.time.ZoneId, hour: Int, weekly: Boolean): java.time.Instant? {
     val today = now.atZone(zone).toLocalDate()

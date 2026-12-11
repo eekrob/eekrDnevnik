@@ -397,7 +397,7 @@ class DnevnikStore(private val context: Context) {
                 try {
                     val report = api.analytics(account, period, today.toString(), data.lessons, token)
                     val old = data.analytics[period.id]
-                    events += analyticsEvents(old, report, period, now)
+                    events += analyticsEvents(old, report, period, now, today.minusDays(29).toString())
                     data = data.copy(analytics = data.analytics + (period.id to (old ?: PeriodAnalytics()).merge(report)))
                         .record(SyncSection.ANALYTICS, now, if (report.marks != null && report.final != null && report.attendance != null && report.ranks != null) 200 else 206)
                         .record(SyncSection.FINAL, now, if (report.final != null) 200 else 206)
@@ -516,7 +516,7 @@ class DnevnikStore(private val context: Context) {
             ?: throw ApiFailure(404, "Журнал оценок")
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: throw ApiFailure(401, "Журнал оценок")
         val report = api.journal(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
-        editData(account.cacheKey, detect = { before, now -> analyticsEvents(before.analytics[period.id], report, period, now) }) {
+        editData(account.cacheKey, detect = { before, now -> analyticsEvents(before.analytics[period.id], report, period, now, LocalDate.now(current.zoneId()).minusDays(29).toString()) }) {
             val previous = it.analytics[period.id] ?: PeriodAnalytics()
             it.copy(analytics = it.analytics + (period.id to previous.merge(report)))
                 .record(SyncSection.FINAL, System.currentTimeMillis(), if (report.final != null) 200 else 206)
@@ -529,7 +529,7 @@ class DnevnikStore(private val context: Context) {
         val account = current.account?.takeIf { it.groupId.isNotBlank() && it.person.isNotBlank() } ?: return
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
         val analytics = api.analytics(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
-        editData(account.cacheKey, detect = { before, now -> analyticsEvents(before.analytics[period.id], analytics, period, now) }) {
+        editData(account.cacheKey, detect = { before, now -> analyticsEvents(before.analytics[period.id], analytics, period, now, LocalDate.now(current.zoneId()).minusDays(29).toString()) }) {
             val previous = it.analytics[period.id] ?: PeriodAnalytics()
             it.copy(analytics = it.analytics + (period.id to previous.merge(analytics)))
                 .record(SyncSection.ANALYTICS, System.currentTimeMillis(), if (listOf(analytics.marks, analytics.final, analytics.attendance, analytics.ranks).all { it != null }) 200 else 206)

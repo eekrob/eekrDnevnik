@@ -303,9 +303,17 @@ enum NotificationEngine {
 }
 
 extension EventEngine {
-    static func analytics(_ previous: PeriodAnalytics?, _ incoming: PeriodAnalytics, period: ReportingPeriod, at: Int64) -> [AcademicEvent] {
+    static func analytics(_ previous: PeriodAnalytics?, _ incoming: PeriodAnalytics, period: ReportingPeriod, at: Int64, recentFrom: String? = nil) -> [AcademicEvent] {
         guard let previous else { return [] }
         var events = [AcademicEvent]()
+        if let cutoff = recentFrom, let old = previous.marks, let new = incoming.marks,
+           let oldFrom = previous.marksFrom, let oldTo = previous.marksTo, let from = incoming.marksFrom, let to = incoming.marksTo,
+           previous.marksComplete == true {
+            let baseline = SectionSync(attempted: at, succeeded: max(1,at-1), status: 200, from: oldFrom, to: oldTo, complete: true)
+            events += grades(old, new, baseline: baseline, at: at, from: from, to: to, complete: incoming.marksComplete == true)
+                .filter { event in event.date.map { String($0.prefix(10)) < cutoff } ?? false }
+        }
+
         if let oldFinal = previous.final, let newFinal = incoming.final {
             let old = Dictionary(oldFinal.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             for grade in newFinal where !grade.id.isEmpty && grade.id.allSatisfy(\.isNumber) {
@@ -319,7 +327,8 @@ extension EventEngine {
             }
         }
         if let old = previous.marks, let next = incoming.marks,
-           Set(old.map(\.id)).isSubset(of: Set(next.map(\.id))),
+           (Set(old.map(\.id)).isSubset(of: Set(next.map(\.id))) ||
+            (previous.marksComplete == true && incoming.marksComplete == true && previous.marksFrom == incoming.marksFrom && previous.marksTo == incoming.marksTo)),
            let before = average(old), let after = average(next), abs(before - after) >= 0.005 {
             events.append(AcademicEvent(id: "average-\(period.id)-\(at)", category: .grades, objectId: period.id,
                                         title: after > before ? "Средний балл вырос" : "Средний балл снизился",
@@ -355,13 +364,24 @@ extension EventEngine {
 }
 extension PeriodAnalytics {
     func merging(_ incoming: PeriodAnalytics) -> PeriodAnalytics {
-        PeriodAnalytics(marks: incoming.marks.map { mergeGrades(marks ?? [], $0) } ?? marks,
+        let comparable = incoming.marksComplete == true && marksComplete == true && marksFrom != nil && marksTo != nil &&
+            marksFrom == incoming.marksFrom && marksTo == incoming.marksTo
+        let old = (marks ?? []).filter { mark in
+            guard comparable, let start = marksFrom, let finish = marksTo else { return true }
+            let day = String(mark.date.prefix(10))
+            return mark.id.isEmpty || !mark.id.allSatisfy(\.isNumber) || day < start || day > finish
+        }
+        let merged = incoming.marks.map { mergeGrades(old, $0) } ?? marks
+        return PeriodAnalytics(marks: merged,
                         final: incoming.final.map { mergeGrades(final ?? [], $0) } ?? final, attendance: incoming.attendance ?? attendance, ranks: incoming.ranks ?? ranks,
                         officialAverages: incoming.officialAverages ?? officialAverages, subjects: incoming.subjects ?? subjects,
                         attendanceRecords: incoming.attendanceRecords.map { incoming in
                             var keys = Set<String>()
                             return (incoming + (attendanceRecords ?? [])).filter { keys.insert($0.lessonId).inserted }
-                        } ?? attendanceRecords)
+                        } ?? attendanceRecords,
+                        marksFrom: incoming.marks != nil ? incoming.marksFrom : marksFrom,
+                        marksTo: incoming.marks != nil ? incoming.marksTo : marksTo,
+                        marksComplete: incoming.marks != nil ? incoming.marksComplete : marksComplete)
     }
 }
 

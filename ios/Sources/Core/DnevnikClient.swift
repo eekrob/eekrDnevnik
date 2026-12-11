@@ -306,7 +306,7 @@ actor DnevnikClient {
                          localizedValue: string(mark.text("textValue")), number: Int(mark.text("number")))
         }
         let complete = response is [Record] && raw.count == result.count && raw.allSatisfy {
-            !$0.identifier.isEmpty && (begin...date).contains(String($0.text("date").prefix(10)))
+            !$0.identifier.isEmpty && $0.identifier.allSatisfy(\.isNumber) && (begin...date).contains(String($0.text("date").prefix(10)))
         }
         return (result.sorted { $0.date > $1.date }, complete)
     }
@@ -342,27 +342,29 @@ actor DnevnikClient {
     func journal(_ account: Account, _ period: ReportingPeriod, _ date: String, _ lessons: [Lesson], _ token: String) async throws -> PeriodAnalytics {
         let end = min(date, period.end)
         guard end >= period.start else { return PeriodAnalytics(marks: []) }
-        let marks = try await grades(account, period.start, end, lessons, token)
+        let marks = try await gradesSnapshot(account, period.start, end, lessons, token)
         let official = try await journalOptional { try await self.finalGrades(account, period, token) }
         let attendance = try await journalOptional { try await self.attendance(account, period.start, end, lessons, token) }
         let ranking = try await journalOptional { try await self.ranks(account, period.id, end, token) }
         var subjects = ranking?.subjects
         if subjects == nil { subjects = try await journalOptional { try await self.subjectCatalog(account, token).values.sorted() } }
-        return PeriodAnalytics(marks: marks, final: official, attendance: attendance?.counts, ranks: ranking?.ranks,
-                               officialAverages: ranking?.averages, subjects: subjects, attendanceRecords: attendance?.records)
+        return PeriodAnalytics(marks: marks.grades, final: official, attendance: attendance?.counts, ranks: ranking?.ranks,
+                               officialAverages: ranking?.averages, subjects: subjects, attendanceRecords: attendance?.records, marksFrom: period.start, marksTo: end, marksComplete: marks.complete)
     }
 
     func analytics(_ account: Account, _ period: ReportingPeriod, _ date: String, _ lessons: [Lesson], _ token: String) async throws -> PeriodAnalytics {
         let end = min(date, period.end)
         guard end >= period.start else { return PeriodAnalytics() }
-        async let marks = limited { try await self.grades(account, period.start, end, lessons, token) }
+        async let marks = limited { try await self.gradesSnapshot(account, period.start, end, lessons, token) }
         async let official = limited { try await self.finalGrades(account, period, token) }
         async let attendance = limited { try await self.attendance(account, period.start, end, lessons, token) }
         async let ranks = limited { try await self.ranks(account, period.id, end, token) }
         let report = try await attendance
         let ranking = try await ranks
-        return try await PeriodAnalytics(marks: marks, final: official, attendance: report?.counts, ranks: ranking?.ranks,
-                                         officialAverages: ranking?.averages, subjects: ranking?.subjects, attendanceRecords: report?.records)
+        let marksResult = try await marks
+        return try await PeriodAnalytics(marks: marksResult?.grades, final: official, attendance: report?.counts, ranks: ranking?.ranks,
+                                         officialAverages: ranking?.averages, subjects: ranking?.subjects, attendanceRecords: report?.records,
+                                         marksFrom: marksResult == nil ? nil : period.start, marksTo: marksResult == nil ? nil : end, marksComplete: marksResult?.complete)
     }
 
     private func journalOptional<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T? {

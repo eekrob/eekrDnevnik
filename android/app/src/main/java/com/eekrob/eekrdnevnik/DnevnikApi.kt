@@ -280,7 +280,7 @@ class DnevnikApi(
                 mark.text("type").takeIf(String::isNotBlank), mark.text("textValue").takeIf(String::isNotBlank), mark.text("number").toIntOrNull())
         }.distinctBy(Grade::id).sortedByDescending(Grade::date)
         val complete = response is JSONArray && raw.size == result.size &&
-            raw.all { it.id().isNotBlank() && it.text("date").take(10) in start..date }
+            raw.all { it.id().isNotBlank() && it.id().all(Char::isDigit) && it.text("date").take(10) in start..date }
         return GradeReply(result, complete)
     }
 
@@ -312,24 +312,26 @@ class DnevnikApi(
     suspend fun journal(account: Account, period: ReportingPeriod, date: String, lessons: List<Lesson>, token: String): PeriodAnalytics {
         val end = minOf(date, period.end)
         if (end < period.start) return PeriodAnalytics(marks = emptyList())
-        val marks = grades(account, period.start, end, lessons, token)
+        val marks = gradesSnapshot(account, period.start, end, lessons, token)
         val official = journalOptional { finalGrades(account, period, token) }
         val attendance = journalOptional { attendance(account, period.start, end, lessons, token) }
         val ranking = journalOptional { ranks(account, period.id, end, token) }
         val subjects = ranking?.subjects ?: journalOptional { subjectCatalog(account, token).values.sorted() }
-        return PeriodAnalytics(marks, official, attendance?.counts, ranking?.ranks, ranking?.averages, subjects, attendance?.records)
+        return PeriodAnalytics(marks.grades, official, attendance?.counts, ranking?.ranks, ranking?.averages, subjects, attendance?.records, period.start, end, marks.complete)
     }
 
     suspend fun analytics(account: Account, period: ReportingPeriod, date: String, lessons: List<Lesson>, token: String): PeriodAnalytics = coroutineScope {
         val end = minOf(date, period.end)
         if (end < period.start) return@coroutineScope PeriodAnalytics()
-        val grades = async { limited { grades(account, period.start, end, lessons, token) } }
+        val grades = async { limited { gradesSnapshot(account, period.start, end, lessons, token) } }
         val final = async { limited { finalGrades(account, period, token) } }
         val attendance = async { limited { attendance(account, period.start, end, lessons, token) } }
         val ranks = async { limited { ranks(account, period.id, end, token) } }
         val report = attendance.await()
         val rank = ranks.await()
-        PeriodAnalytics(grades.await(), final.await(), report?.counts, rank?.ranks, rank?.averages, rank?.subjects, report?.records)
+        val marks = grades.await()
+        PeriodAnalytics(marks?.grades, final.await(), report?.counts, rank?.ranks, rank?.averages, rank?.subjects, report?.records,
+            period.start.takeIf { marks != null }, end.takeIf { marks != null }, marks?.complete)
     }
 
     private suspend fun <T> journalOptional(operation: suspend () -> T): T? = try { operation() }

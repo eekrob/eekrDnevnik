@@ -115,6 +115,9 @@ struct PeriodAnalytics: Codable, Sendable {
     var officialAverages: [String: Double]?
     var subjects: [String]?
     var attendanceRecords: [AttendanceRecord]?
+    var marksFrom: String?
+    var marksTo: String?
+    var marksComplete: Bool?
 }
 struct AttendanceRecord: Codable, Sendable, Identifiable {
     let lessonId: String

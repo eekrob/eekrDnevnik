@@ -64,7 +64,7 @@ import kotlin.math.ceil
     val marks: List<Grade>? = null, val final: List<Grade>? = null,
     val attendance: Map<String, Int>? = null, val ranks: List<GroupRank>? = null,
     val officialAverages: Map<String, Double>? = null, val subjects: List<String>? = null,
-    val attendanceRecords: List<AttendanceRecord>? = null
+    val attendanceRecords: List<AttendanceRecord>? = null, val marksFrom: String? = null, val marksTo: String? = null, val marksComplete: Boolean? = null
 )
 @Serializable data class AttendanceRecord(val lessonId: String, val status: String, val date: String? = null,
     val created: String? = null, val subject: String? = null, val comment: String? = null)

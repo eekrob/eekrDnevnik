@@ -5,6 +5,7 @@ struct RepoRelease: Decodable {
     let publishedAt: String?
     let body: String?
     let assets: [Asset]
+    let prerelease: Bool?
 
     struct Asset: Decodable, Identifiable {
         let id: Int
@@ -20,7 +21,7 @@ struct RepoRelease: Decodable {
         return tag.compare(current, options: .numeric) == .orderedDescending
     }
     static func latest() async throws -> (Int, RepoRelease?) {
-        let url = URL(string: "https://api.github.com/repos/eekrob/eekrDnevnik/releases/latest")!
+        let url = URL(string: "https://api.github.com/repos/eekrob/eekrDnevnik/releases?per_page=20")!
         var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -28,7 +29,9 @@ struct RepoRelease: Decodable {
         guard status == 200 else { return (status,nil) }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return (status, try decoder.decode(RepoRelease.self, from: data))
+        let releases = try decoder.decode([RepoRelease].self, from: data)
+        let compatible = releases.filter { $0.tagName.range(of: "^v?[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) != nil }
+        return (status, compatible.first)
     }
 }
 
@@ -48,6 +51,7 @@ struct ReleaseScreen: View {
                     EekrCaption("Установлено · \(version)")
                     if let release {
                         Text(release.isNewer ? "Доступна версия \(release.tagName)" : "Последний релиз · \(release.tagName)")
+                        if release.prerelease == true { EekrCaption("Предварительный выпуск") }
                         if let date = release.publishedAt { EekrCaption(String(date.prefix(10))) }
                         if let notes = release.body, !notes.isEmpty { Text(notes).textSelection(.enabled) }
                         ForEach(release.assets) { item in

@@ -68,6 +68,17 @@ class AcademicCoreTest {
         assertTrue(prefs.allowsNotice("room", EventCategory.SCHEDULE))
         assertFalse(prefs.copy(enabledEvents = listOf(EventCategory.GRADES)).allowsNotice("start", EventCategory.SCHEDULE))
     }
+    @Test fun journalCompleteRangeDoesNotKeepConfirmedDeletedMark() {
+        val mark = Grade("42","Физика","4","2026-09-07")
+        val old = PeriodAnalytics(marks = listOf(mark), marksFrom = "2026-09-01", marksTo = "2026-09-30", marksComplete = true)
+        val partial = PeriodAnalytics(marks = emptyList(), marksFrom = "2026-09-01", marksTo = "2026-09-30", marksComplete = false)
+        assertEquals(1, old.merge(partial).marks?.size)
+        assertEquals(0, old.merge(partial.copy(marksComplete = true)).marks?.size)
+        val period = ReportingPeriod("p","Семестр","2026-09-01","2026-09-30")
+        assertEquals(listOf("Оценка удалена"), analyticsEvents(old, partial.copy(marksComplete=true), period, 2000, "2026-10-01").map(AcademicEvent::title))
+        assertTrue(analyticsEvents(old, partial.copy(marksComplete=true), period, 2000, "2026-09-01").isEmpty())
+        assertEquals(1, old.merge(partial.copy(marksComplete = true, marksTo = "2026-10-01")).marks?.size)
+    }
     @Test fun noticePrivacyAndWeekdays() {
         val zone = ZoneId.of("Asia/Omsk")
         val prefs = Preferences(notificationDays = (1..5).toList(), hideEventDetails = false, hideHomeworkDetails = false)

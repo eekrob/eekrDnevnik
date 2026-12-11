@@ -300,7 +300,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                     guard generation == id else { return }
                     let old = data.analytics?[period.id]
                     let merged = (old ?? PeriodAnalytics()).merging(report)
-                    events += EventEngine.analytics(old, report, period: period, at: now)
+                    events += EventEngine.analytics(old, report, period: period, at: now, recentFrom: clock.shift(today, -29))
                     var reports = data.analytics ?? [:]
                     reports[period.id] = merged
                     updated.analytics = reports
@@ -439,7 +439,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         let report = try await api.journal(account, period, self.clock.day(Date()), data.lessons, token)
         try Task.checkCancellation()
         guard generation == id else { throw CancellationError() }
-        let eventRows = EventEngine.analytics(data.analytics?[period.id], report, period: period, at: epochMs())
+        let eventRows = EventEngine.analytics(data.analytics?[period.id], report, period: period, at: epochMs(), recentFrom: clock.shift(clock.day(Date()), -29))
         edit(additionalEvents: eventRows) {
             var cached = $0.analytics ?? [:]
             cached[period.id] = (cached[period.id] ?? PeriodAnalytics()).merging(report)
@@ -455,7 +455,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         let id = generation
         let result = try await api.analytics(account, period, self.clock.day(Date()), data.lessons, token)
         guard generation == id else { throw CancellationError() }
-        let eventRows = EventEngine.analytics(data.analytics?[period.id], result, period: period, at: epochMs())
+        let eventRows = EventEngine.analytics(data.analytics?[period.id], result, period: period, at: epochMs(), recentFrom: clock.shift(clock.day(Date()), -29))
         edit(additionalEvents: eventRows) {
             var cached = $0.analytics ?? [:]
             cached[period.id] = (cached[period.id] ?? PeriodAnalytics()).merging(result)

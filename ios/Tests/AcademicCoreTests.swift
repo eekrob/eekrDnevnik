@@ -76,6 +76,19 @@ final class AcademicCoreTests: XCTestCase {
         prefs.enabledEvents = [.grades]
         XCTAssertFalse(prefs.allowsNotice("start", category: .schedule))
     }
+    func testJournalCompleteRangeDoesNotKeepConfirmedDeletedMark() {
+        let mark = Grade(id: "42", subject: "Физика", value: "4", date: "2026-09-07")
+        let old = PeriodAnalytics(marks: [mark], marksFrom: "2026-09-01", marksTo: "2026-09-30", marksComplete: true)
+        let partial = PeriodAnalytics(marks: [], marksFrom: "2026-09-01", marksTo: "2026-09-30", marksComplete: false)
+        XCTAssertEqual(old.merging(partial).marks?.count, 1)
+        let complete = PeriodAnalytics(marks: [], marksFrom: "2026-09-01", marksTo: "2026-09-30", marksComplete: true)
+        XCTAssertEqual(old.merging(complete).marks?.count, 0)
+        let period = ReportingPeriod(id: "p", name: "Семестр", start: "2026-09-01", end: "2026-09-30")
+        XCTAssertEqual(EventEngine.analytics(old, complete, period: period, at: 2000, recentFrom: "2026-10-01").map(\.title), ["Оценка удалена"])
+        XCTAssertTrue(EventEngine.analytics(old, complete, period: period, at: 2000, recentFrom: "2026-09-01").isEmpty)
+        let different = PeriodAnalytics(marks: [], marksFrom: "2026-09-01", marksTo: "2026-10-01", marksComplete: true)
+        XCTAssertEqual(old.merging(different).marks?.count, 1)
+    }
     func testNoticePrivacyAndWeekdays() throws {
         let clock = StudyClock(zone: TimeZone(identifier: "Asia/Omsk")!)
         let monday = try XCTUnwrap(clock.at("2026-09-07", "08:00"))

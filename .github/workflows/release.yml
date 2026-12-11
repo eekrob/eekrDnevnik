@@ -94,6 +94,7 @@ jobs:
           set -euo pipefail
           flags=()
           prerelease=false
+          if [[ "$EEKR_TAG" == v0.2.0 ]]; then prerelease=true; fi
           source_ref="$EEKR_SOURCE"
           if [[ "$GITHUB_REF" == "refs/heads/release/$EEKR_TAG" && "$GITHUB_EVENT_NAME" == push ]]; then
             [[ "$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)" == "$source_ref" ]]
