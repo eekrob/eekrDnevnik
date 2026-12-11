@@ -134,7 +134,7 @@ import java.time.LocalDate
                     Caption(row.date.ifBlank { "Без срока" } + if (row.id.startsWith("local-")) " · Личное" else "")
                     row.attachments.forEach { file ->
                         key(owner, file.url) {
-                            StudyAttachmentRow(file, owner, store.downloads) { store.reloadAttachment(row.id, file, owner) }
+                            StudyAttachmentRow(file, owner, store.downloads, subject = row.subject) { store.reloadAttachment(row.id, file, owner) }
                         }
                     }
                     if (row.hasUnresolvedFiles && row.attachments.none { !it.downloadAvailable }) {

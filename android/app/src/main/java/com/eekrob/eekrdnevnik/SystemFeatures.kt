@@ -228,6 +228,13 @@ object Notifications {
         manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, work)
     }
 
+    suspend fun backgroundStatus(context: Context): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            WorkManager.getInstance(context).getWorkInfosForUniqueWork(PERIODIC).get(3, TimeUnit.SECONDS)
+                .joinToString(" · ") { it.state.name }.ifBlank { "Нет запланированной задачи" }
+        }.getOrDefault("Не удалось прочитать состояние")
+    }
+
     fun refresh(context: Context) {
         val work = OneTimeWorkRequestBuilder<SyncWorker>().setInputData(workDataOf("force" to true))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()

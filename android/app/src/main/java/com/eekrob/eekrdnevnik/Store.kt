@@ -575,7 +575,7 @@ class DnevnikStore(private val context: Context) {
     }
 
     fun preferencesJson() = json.encodeToString(state.value.prefs.copy(biometric = false))
-    fun diagnosticsJson(): String {
+    fun diagnosticsJson(background: String? = null): String {
         val state = state.value
         val sync = JSONArray()
         SyncSection.entries.forEach { section ->
@@ -588,7 +588,10 @@ class DnevnikStore(private val context: Context) {
             .put("notificationsAllowed", androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled())
             .put("glass", glassLevel(android.os.Build.VERSION.SDK_INT, state.prefs.glassEnabled, state.prefs.glassQuality,
                 state.prefs.glassProfile, context.getSystemService(android.os.PowerManager::class.java).isPowerSaveMode).name)
-            .put("cacheBytes", context.getDatabasePath("eekrdnevnik.db").length())
+            .put("cacheBytes", context.getDatabasePath("eekrdnevnik.db").length() + context.getDatabasePath("eekrdnevnik.db-wal").length())
+            .put("fileBytes", StudyFiles.list(context, state.account?.id ?: if (state.manual) "manual" else "demo").sumOf { it.length() })
+            .put("syncMode", state.prefs.syncMode).put("background", background ?: "unknown")
+            .put("widgetSupport", true)
             .put("sync", sync).put("api", JSONArray(json.encodeToString(state.diagnostic))).toString(2)
     }
 

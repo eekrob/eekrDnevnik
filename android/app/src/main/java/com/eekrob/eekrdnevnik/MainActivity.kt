@@ -96,7 +96,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        lifecycleScope.launch { dnevnik.state.first { it.ready }; dnevnik.refresh(); dnevnik.checkDeadlines() }
+        lifecycleScope.launch { dnevnik.state.first { it.ready }; dnevnik.refresh(); dnevnik.checkDeadlines(); checkReleaseIfNeeded(this@MainActivity) }
     }
     override fun onStop() { super.onStop(); if (!isChangingConfigurations) unlocked.value = false }
     override fun onSaveInstanceState(outState: Bundle) {
@@ -668,6 +668,7 @@ class MainActivity : FragmentActivity() {
                     EekrButton("Центр изменений") { route.value = "changes" }
                     EekrButton("Диагностика") { diagnostic = !diagnostic }
                     if (diagnostic) {
+                        DiagnosticsCard(state)
                         Text("eekrDnevnik ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · API v2",
                             fontFamily = EekrMono.current)
                         state.diagnostic.takeLast(12).reversed().forEach { item ->

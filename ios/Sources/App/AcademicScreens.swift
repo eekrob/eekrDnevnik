@@ -262,7 +262,7 @@ struct EventsScreen: View {
                             ForEach(task.attachments.indices, id: \.self) { index in
                                 let attachment = task.attachments[index]
                                 let owner = store.account?.id ?? (store.manual ? "manual" : "demo")
-                                StudyAttachmentRow(file: attachment, owner: owner, downloads: store.downloads) {
+                                StudyAttachmentRow(file: attachment, owner: owner, downloads: store.downloads, subject: task.subject) {
                                     try await store.reloadAttachment(task.id, attachment, owner: owner)
                                 }
                             }

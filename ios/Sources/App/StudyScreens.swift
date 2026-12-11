@@ -127,7 +127,7 @@ struct HomeworkScreen: View {
                         EekrCaption(task.date + (task.id.hasPrefix("local-") ? " · Личное" : ""))
                         ForEach(task.attachments.indices, id: \.self) { index in
                             let attachment = task.attachments[index]
-                            StudyAttachmentRow(file: attachment, owner: owner, downloads: store.downloads) {
+                            StudyAttachmentRow(file: attachment, owner: owner, downloads: store.downloads, subject: task.subject) {
                                 try await store.reloadAttachment(task.id, attachment, owner: owner)
                             }
                         }
@@ -356,6 +356,7 @@ struct SettingsScreen: View {
             Button("Центр изменений") { store.route = "changes" }.buttonStyle(EekrButtonStyle())
             Button("Диагностика") { diagnostics.toggle() }.buttonStyle(EekrButtonStyle())
             if diagnostics {
+                DiagnosticsDetails(store: store)
                 Text("API v2 · Кэш \(store.cacheSize / 1024) КБ").font(EekrType.mono())
                 ForEach(Array(store.diagnostics.suffix(12).enumerated()), id: \.offset) { _, entry in
                     EekrCaption("\(entry.method) · \(entry.status) · \(entry.durationMs) мс")

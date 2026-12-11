@@ -476,6 +476,20 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             snapshot.deadlineWatch = checked.watch
         }
     }
+    func checkReleaseIfNeeded() async {
+        guard linked, !demo else { return }
+        let revision = generation
+        let last = defaults.double(forKey: "release.lastCheck")
+        if Date().timeIntervalSince1970 - last < 43_200 {
+            if let tag = defaults.string(forKey: "release.latestTag"), RepoRelease.isNewer(tag) { recordRelease(tag) }
+            return
+        }
+        defaults.set(Date().timeIntervalSince1970, forKey: "release.lastCheck")
+        guard let response = try? await RepoRelease.latest(), response.0 == 200, let release = response.1 else { return }
+        defaults.set(release.tagName, forKey: "release.latestTag")
+        guard generation == revision else { return }
+        if release.isNewer { recordRelease(release.tagName) }
+    }
     func recordRelease(_ tag: String) {
         guard linked, !demo, data.lastKnownReleaseTag != tag else { return }
         let now = epochMs()
@@ -541,16 +555,24 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         return (try? JSONEncoder().encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
     }
 
-    func exportDiagnostics() -> String {
+    var fileBytes: Int64 {
+        let owner = account?.id ?? mode
+        return StudyFiles.list(owner).reduce(Int64(0)) { total, url in total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    }
+    func exportDiagnostics(permission: String = "unknown", pending: Bool? = nil) -> String {
         let sync = SyncSection.allCases.map { section -> [String: Any] in
             let info = data.section(section)
             return ["section": section.rawValue, "status": info.status ?? -1, "attempted": info.attempted, "succeeded": info.succeeded]
         }
+        let glass: String
+        if #available(iOS 26.0, *) { glass = "native" } else { glass = "eekr Glass" }
         let report: [String: Any] = [
             "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0",
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
             "os": ProcessInfo.processInfo.operatingSystemVersionString, "authorized": account != nil,
-            "cacheBytes": cacheSize, "sync": sync,
+            "cacheBytes": cacheSize, "fileBytes": fileBytes, "sync": sync, "syncMode": (prefs.syncMode ?? .automatic).rawValue,
+            "notificationPermission": permission, "backgroundPending": pending.map { $0 as Any } ?? NSNull(),
+            "glass": glass, "widgetExtension": false, "liveActivities": false, "appIntentsBuiltIn": true,
             "api": diagnostics.map { ["operation": $0.method, "status": $0.status, "durationMs": $0.durationMs] }
         ]
         return (try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"

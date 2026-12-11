@@ -288,7 +288,7 @@ object StudyFiles {
 private class InvalidHomeworkDownload(message: String) : Exception(message)
 
 class StudyDownloads(private val context: Context) {
-    data class Transfer(val owner: String, val attachment: Attachment, val state: Status)
+    data class Transfer(val owner: String, val attachment: Attachment, val state: Status, val subject: String? = null)
     sealed interface Status {
         data class Running(val progress: Float? = null) : Status
         data class Saved(val file: File) : Status
@@ -302,7 +302,7 @@ class StudyDownloads(private val context: Context) {
     var onResult: ((String?, String, Boolean) -> Unit)? = null
     private val values = kotlinx.coroutines.flow.MutableStateFlow<List<Transfer>>(emptyList())
     val transfers: kotlinx.coroutines.flow.StateFlow<List<Transfer>> = values
-    @Serializable private data class TransferRecord(val attachment: Attachment, val status: String, val relative: String? = null)
+    @Serializable private data class TransferRecord(val attachment: Attachment, val status: String, val relative: String? = null, val subject: String? = null)
     private val loaded = mutableSetOf<String>()
     private val json = Json { ignoreUnknownKeys = true }
     suspend fun restore(owner: String) = withContext(Dispatchers.Main.immediate) {
@@ -318,17 +318,17 @@ class StudyDownloads(private val context: Context) {
                 row.status == "saved" && valid -> Status.Saved(file!!)
                 row.status == "cancelled" -> Status.Cancelled
                 else -> Status.Failed("Загрузка прервана. Нажми «Повторить».")
-            })
+            }, row.subject)
         }
     }
     private fun persist(owner: String) {
         val folder = StudyFiles.folder(context, owner)
         val rows = values.value.filter { it.owner == owner }.take(100).map { transfer ->
             when (val status = transfer.state) {
-                is Status.Saved -> TransferRecord(transfer.attachment, "saved", status.file.relativeTo(folder).path)
-                is Status.Running -> TransferRecord(transfer.attachment, "running")
-                is Status.Failed -> TransferRecord(transfer.attachment, "failed")
-                Status.Cancelled -> TransferRecord(transfer.attachment, "cancelled")
+                is Status.Saved -> TransferRecord(transfer.attachment, "saved", status.file.relativeTo(folder).path, transfer.subject)
+                is Status.Running -> TransferRecord(transfer.attachment, "running", subject = transfer.subject)
+                is Status.Failed -> TransferRecord(transfer.attachment, "failed", subject = transfer.subject)
+                Status.Cancelled -> TransferRecord(transfer.attachment, "cancelled", subject = transfer.subject)
             }
         }
         runCatching {
@@ -340,12 +340,12 @@ class StudyDownloads(private val context: Context) {
         }
     }
 
-    fun start(owner: String, attachment: Attachment, refresh: (suspend () -> Attachment?)? = null) {
+    fun start(owner: String, attachment: Attachment, subject: String? = null, refresh: (suspend () -> Attachment?)? = null) {
         val key = owner to attachment.url
         val eventScope = eventScope?.invoke(owner)
         if (jobs[key]?.isActive == true) return
         fun update(status: Status) {
-            val transfer = Transfer(owner, attachment, status)
+            val transfer = Transfer(owner, attachment, status, subject)
             val rows = values.value
             values.value = if (rows.any { it.owner to it.attachment.url == key })
                 rows.map { if (it.owner to it.attachment.url == key) transfer else it }
@@ -387,7 +387,7 @@ class StudyDownloads(private val context: Context) {
     }
 }
 
-@Composable fun StudyAttachmentRow(file: Attachment, owner: String, downloads: StudyDownloads, browser: Boolean = true,
+@Composable fun StudyAttachmentRow(file: Attachment, owner: String, downloads: StudyDownloads, browser: Boolean = true, subject: String? = null,
                                    refresh: (suspend () -> Attachment?)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -408,11 +408,11 @@ class StudyDownloads(private val context: Context) {
             if (current.file.isFile) {
                 EekrButton("Открыть файл") { preview = current.file }
                 EekrButton("Поделиться") { if (!StudyFiles.open(context, current.file, true)) message = "Не удалось поделиться файлом" }
-            } else EekrButton("Скачать") { downloads.start(owner, file, refresh) }
+            } else EekrButton("Скачать") { downloads.start(owner, file, subject, refresh) }
         }
         else -> {
             if (current is StudyDownloads.Status.Failed) Caption(current.message, Eekr.current.error)
-            EekrButton(if (current == null) "Скачать" else "Повторить") { downloads.start(owner, file, refresh) }
+            EekrButton(if (current == null) "Скачать" else "Повторить") { downloads.start(owner, file, subject, refresh) }
         }
     }
     if (browser) EekrButton("Открыть в браузере", enabled = !opening) {
@@ -442,6 +442,7 @@ class StudyDownloads(private val context: Context) {
     var preview by remember(owner) { mutableStateOf<File?>(null) }
     var files by remember(owner) { mutableStateOf(StudyFiles.list(context, owner)) }
     var query by remember { mutableStateOf("") }
+    var grouped by remember { mutableStateOf(true) }
     var message by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
     val completed = transfers.filter { it.owner == owner && it.state is StudyDownloads.Status.Saved }
@@ -475,7 +476,8 @@ class StudyDownloads(private val context: Context) {
     EekrAlertDialog(onDismissRequest = close, title = { Text("eekr Files") }, text = {
         LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
-                EekrField(query, { query = it }, "Поиск по названию")
+                EekrField(query, { query = it }, "Поиск по названию или предмету")
+                EekrToggle("Группировать по предметам", grouped) { grouped = it }
                 EekrButton("Снять конспект в PDF", enabled = !importing && captureName == null) {
                     val folder = context.cacheDir.resolve("schedule").apply { mkdirs() }
                     val file = folder.resolve("scan-${UUID.randomUUID()}.jpg")
@@ -493,11 +495,15 @@ class StudyDownloads(private val context: Context) {
             val downloading = transfers.filter { it.owner == owner }
             if (downloading.isNotEmpty()) item { Caption("Загрузки", Eekr.current.accent) }
             items(downloading, key = { it.attachment.url }) { transfer ->
-                EekrCard { StudyAttachmentRow(transfer.attachment, owner, downloads, browser = false) }
+                EekrCard { StudyAttachmentRow(transfer.attachment, owner, downloads, browser = false, subject = transfer.subject) }
             }
-            val visible = files.filter { it.name.contains(query.trim(), true) }
+            fun subject(file: File): String = downloading.filter { (it.state as? StudyDownloads.Status.Saved)?.file == file }
+                .mapNotNull(StudyDownloads.Transfer::subject).distinct().sorted().joinToString(" · ").ifBlank { "Без предмета" }
+            val visible = files.filter { it.name.contains(query.trim(), true) || subject(it).contains(query.trim(), true) }
+                .sortedWith(compareBy<File> { if (grouped) subject(it) else "" }.thenBy { it.name.lowercase() })
             if (files.isNotEmpty() && visible.isEmpty()) item { Caption("Ничего не найдено") }
             items(visible, key = { it.path }) { file ->
+                if (grouped && visible.firstOrNull { subject(it) == subject(file) } == file) Caption(subject(file), Eekr.current.accent)
                 EekrCard {
                     Text(file.name)
                     Caption(android.text.format.Formatter.formatFileSize(context, file.length()))

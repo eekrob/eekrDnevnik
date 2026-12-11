@@ -24,9 +24,20 @@
 
 Не все 43 требования завершены. См. [STATUS.md](STATUS.md) и [ROADMAP.md](ROADMAP.md). Реальный аккаунт колледжа, физический iPhone и LiveContainer недоступны; отдельные UI-варианты, полная матрица графической производительности/батареи, расширенное резервное копирование файлов, диапазонное возобновление загрузок и OCR на Android требуют продолжения. Не объявлять стабильный v0.2.0 и не менять существующие теги до окончания проверок.
 
+## Дополнения от 11 декабря
+
+- Исправление Swift type-checker экспорта журнала и новая полноценная проверка UI журнала на симуляторах.
+- Четыре режима, сортировки/фильтры, официальные средние и посещаемость по прямому открытию журнала, аналитика и симуляция исправления оценки.
+- Параметры карусели, категории/сортировка ленты, день доставки и индивидуальные уведомления, локальные сроки, получение стабильного релиза GitHub.
+- Опциональные стеклянные переключатели, ползунки, диалоги, эластичный индикатор, системное снижение графического качества.
+- Файловый перенос до 8 МиБ, локальное OCR рус/англ через Tesseract4Android с закреплёнными моделями, проверенный Range/If-Range и native URLSession resumeData, группировка вложений; синтетическая Android OCR instrumentation.
+- Диагностика доступности хранилища, фоновых задач, разрешений и графики. Состояние реального устройства не заменяется демонстрационными данными.
+
+Промежуточная ревизия 747d6c5 прошла [iOS](https://github.com/eekrob/eekrDnevnik/actions/runs/48679922225) с IPA и симулятором. Последующие ревизии и их фактические результаты см. в Actions. Физический iPhone с LiveContainer, кабинет учащегося Дневник.ру и реальная проверка возобновления на файловом сервере требуют отдельного тестирования. Не заявлять их как пройденные.
+
 ## Список изменений относительно main
 
-A — добавлено, M — изменено, D — удалено, R — перемещено. Включает 17 предыдущих коммитов release/v0.1.6, сохранённых при разработке.
+A — добавлено, M — изменено, D — удалено, R — перемещено.
 
 | Статус | Файл |
 |---|---|
@@ -38,18 +49,22 @@ A — добавлено, M — изменено, D — удалено, R — п
 | M | `README.md` |
 | M | `SECURITY.md` |
 | M | `android/app/build.gradle.kts` |
+| A | `android/app/src/androidTest/java/com/eekrob/eekrdnevnik/OcrDeviceTest.kt` |
 | M | `android/app/src/main/AndroidManifest.xml` |
 | A | `android/app/src/main/java/com/eekrob/eekrdnevnik/AcademicCore.kt` |
 | A | `android/app/src/main/java/com/eekrob/eekrdnevnik/AcademicScreens.kt` |
 | A | `android/app/src/main/java/com/eekrob/eekrdnevnik/AnalyticsScreen.kt` |
 | M | `android/app/src/main/java/com/eekrob/eekrdnevnik/DesignScreens.kt` |
+| A | `android/app/src/main/java/com/eekrob/eekrdnevnik/Diagnostics.kt` |
 | M | `android/app/src/main/java/com/eekrob/eekrdnevnik/DnevnikApi.kt` |
 | M | `android/app/src/main/java/com/eekrob/eekrdnevnik/DnevnikWidget.kt` |
 | A | `android/app/src/main/java/com/eekrob/eekrdnevnik/HomeworkDownload.kt` |
 | A | `android/app/src/main/java/com/eekrob/eekrdnevnik/JournalScreen.kt` |
 | A | `android/app/src/main/java/com/eekrob/eekrdnevnik/LiquidGlass.kt` |
+| A | `android/app/src/main/java/com/eekrob/eekrdnevnik/LocalOcr.kt` |
 | M | `android/app/src/main/java/com/eekrob/eekrdnevnik/MainActivity.kt` |
 | M | `android/app/src/main/java/com/eekrob/eekrdnevnik/Models.kt` |
+| M | `android/app/src/main/java/com/eekrob/eekrdnevnik/ReleaseScreen.kt` |
 | M | `android/app/src/main/java/com/eekrob/eekrdnevnik/ScheduleExport.kt` |
 | A | `android/app/src/main/java/com/eekrob/eekrdnevnik/ScheduleOptions.kt` |
 | M | `android/app/src/main/java/com/eekrob/eekrdnevnik/Store.kt` |
@@ -68,6 +83,7 @@ A — добавлено, M — изменено, D — удалено, R — п
 | A | `android/app/src/test/java/com/eekrob/eekrdnevnik/AcademicCoreTest.kt` |
 | M | `android/app/src/test/java/com/eekrob/eekrdnevnik/ApiCompatibilityTest.kt` |
 | M | `android/app/src/test/java/com/eekrob/eekrdnevnik/CoreTest.kt` |
+| M | `android/settings.gradle.kts` |
 | M | `docs/API.md` |
 | M | `docs/ARCHITECTURE.md` |
 | M | `docs/BUILD.md` |
@@ -86,11 +102,13 @@ A — добавлено, M — изменено, D — удалено, R — п
 | A | `ios/Sources/App/Assets.xcassets/AppIcon-Midnight.appiconset/Contents.json` |
 | A | `ios/Sources/App/Assets.xcassets/AppIcon-Midnight.appiconset/Icon.png` |
 | M | `ios/Sources/App/DesignScreens.swift` |
+| A | `ios/Sources/App/DiagnosticsScreen.swift` |
 | M | `ios/Sources/App/DnevnikApp.swift` |
 | M | `ios/Sources/App/DnevnikStore.swift` |
 | A | `ios/Sources/App/DocumentScan.swift` |
 | M | `ios/Sources/App/EekrUI.swift` |
 | A | `ios/Sources/App/JournalScreen.swift` |
+| M | `ios/Sources/App/ReleaseScreen.swift` |
 | A | `ios/Sources/App/ScheduleOptionsScreen.swift` |
 | M | `ios/Sources/App/ScheduleScreen.swift` |
 | A | `ios/Sources/App/StudyExport.swift` |
@@ -130,4 +148,5 @@ A — добавлено, M — изменено, D — удалено, R — п
 | A | `shared/fixtures/academic-events.json` |
 | A | `shared/fixtures/analytics.json` |
 | A | `shared/fixtures/homework-attachments.json` |
+| A | `shared/fixtures/study-backup-v2.json` |
 | A | `shared/fixtures/study-backup.json` |

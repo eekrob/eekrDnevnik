@@ -27,6 +27,7 @@ import UserNotifications
                         Task {
                             await store.refresh()
                             store.checkDeadlines()
+                            await store.checkReleaseIfNeeded()
                         }
                     }
                     if phase == .background { BackgroundSync.plan() }

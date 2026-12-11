@@ -12,11 +12,23 @@ struct RepoRelease: Decodable {
         let browserDownloadUrl: URL
     }
 
-    var isNewer: Bool {
+    var isNewer: Bool { Self.isNewer(tagName) }
+    static func isNewer(_ raw: String) -> Bool {
         let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
-        let tag = tagName.hasPrefix("v") ? String(tagName.dropFirst()) : tagName
+        let tag = raw.hasPrefix("v") ? String(raw.dropFirst()) : raw
         guard tag.range(of: "^[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) != nil else { return false }
         return tag.compare(current, options: .numeric) == .orderedDescending
+    }
+    static func latest() async throws -> (Int, RepoRelease?) {
+        let url = URL(string: "https://api.github.com/repos/eekrob/eekrDnevnik/releases/latest")!
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { return (status,nil) }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return (status, try decoder.decode(RepoRelease.self, from: data))
     }
 }
 
@@ -57,20 +69,14 @@ struct ReleaseScreen: View {
     private func load() async {
         checking = true
         defer { checking = false }
-        guard let url = URL(string: "https://api.github.com/repos/eekrob/eekrDnevnik/releases/latest") else { return }
-        var request = URLRequest(url: url, timeoutInterval: 8)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let (status, latest) = try await RepoRelease.latest()
             guard status == 200 else {
                 message = status == 404 ? "Открой релизы в браузере под своим аккаунтом GitHub"
                     : "Ответ GitHub · HTTP \(status)"
                 return
             }
-            let decoder = JSONDecoder()
-            decoder.keyDecodingStrategy = .convertFromSnakeCase
-            release = try decoder.decode(RepoRelease.self, from: data)
+            release = latest
             if let release, release.isNewer { DnevnikStore.shared.recordRelease(release.tagName) }
             message = release == nil ? "Опубликованных релизов пока нет" : ""
         } catch is CancellationError {} catch { message = "Не удалось получить версию с GitHub" }

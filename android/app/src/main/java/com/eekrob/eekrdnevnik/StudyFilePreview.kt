@@ -107,10 +107,14 @@ fun StudyFilePreview(file: File, close: () -> Unit) {
                     }
                     if (owner != null) EekrButton("Сохранить в конспекты") {
                         scope.launch {
+                            val current = context.dnevnik.state.value
+                            val active = current.account?.cacheKey ?: if (current.manual) "manual" else null
+                            if (active != owner) { ocrError = "Аккаунт изменился"; return@launch }
                             context.dnevnik.editData(owner) { data ->
                                 data.copy(study = data.study.copy(notebook = data.study.notebook + StudyEntryItem(title = file.name, detail = value)))
                             }
-                            ocrError = "Текст сохранён в конспект текущего аккаунта"
+                            val after = context.dnevnik.state.value
+                            if ((after.account?.cacheKey ?: if (after.manual) "manual" else null) == owner) ocrError = "Текст сохранён в конспект текущего аккаунта"
                         }
                     }
                 }

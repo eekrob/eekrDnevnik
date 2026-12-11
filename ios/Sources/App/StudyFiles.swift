@@ -183,6 +183,7 @@ enum StudyFileError: LocalizedError, Equatable {
         let owner: String
         let file: Attachment
         var state = State.running(nil)
+        var subject: String? = nil
     }
 
     enum State {
@@ -202,6 +203,7 @@ enum StudyFileError: LocalizedError, Equatable {
         let file: Attachment
         let state: String
         var relative: String?
+        var subject: String? = nil
     }
     func restore(_ owner: String) {
         guard loadedOwners.insert(owner).inserted,
@@ -214,7 +216,7 @@ enum StudyFileError: LocalizedError, Equatable {
                 let file = root.appendingPathComponent(relative).standardizedFileURL
                 if file.path.hasPrefix(root.standardizedFileURL.path + "/"), FileManager.default.fileExists(atPath: file.path) { state = .saved(file) }
             } else if row.state == "cancelled" { state = .cancelled }
-            transfers.append(Transfer(id: row.id, owner: owner, file: row.file, state: state))
+            transfers.append(Transfer(id: row.id, owner: owner, file: row.file, state: state, subject: row.subject))
         }
     }
     private func persist(_ owner: String) {
@@ -222,10 +224,10 @@ enum StudyFileError: LocalizedError, Equatable {
         let rows = transfers.filter { $0.owner == owner }.prefix(100).map { transfer -> TransferRecord in
             switch transfer.state {
             case .saved(let url):
-                return TransferRecord(id: transfer.id, file: transfer.file, state: "saved", relative: url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent)
-            case .running: return TransferRecord(id: transfer.id, file: transfer.file, state: "running")
-            case .failed: return TransferRecord(id: transfer.id, file: transfer.file, state: "failed")
-            case .cancelled: return TransferRecord(id: transfer.id, file: transfer.file, state: "cancelled")
+                return TransferRecord(id: transfer.id, file: transfer.file, state: "saved", relative: url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent, subject: transfer.subject)
+            case .running: return TransferRecord(id: transfer.id, file: transfer.file, state: "running", subject: transfer.subject)
+            case .failed: return TransferRecord(id: transfer.id, file: transfer.file, state: "failed", subject: transfer.subject)
+            case .cancelled: return TransferRecord(id: transfer.id, file: transfer.file, state: "cancelled", subject: transfer.subject)
             }
         }
         do {
@@ -242,7 +244,7 @@ enum StudyFileError: LocalizedError, Equatable {
         transfers.first { $0.owner == owner && $0.file.url == file.url }
     }
 
-    func start(_ file: Attachment, owner: String, refresh: (() async throws -> Attachment?)? = nil) {
+    func start(_ file: Attachment, owner: String, subject: String? = nil, refresh: (() async throws -> Attachment?)? = nil) {
         if let old = transfer(file, owner) {
             if jobs[old.id] != nil { return }
             if case let .saved(url) = old.state, FileManager.default.fileExists(atPath: url.path) { return }
@@ -250,7 +252,7 @@ enum StudyFileError: LocalizedError, Equatable {
         }
         let id = UUID().uuidString
         let scope = eventScope?(owner)
-        transfers.insert(Transfer(id: id, owner: owner, file: file), at: 0)
+        transfers.insert(Transfer(id: id, owner: owner, file: file, subject: subject), at: 0)
         persist(owner)
         jobs[id] = Task {
             defer { jobs[id] = nil }
@@ -296,6 +298,7 @@ struct StudyAttachmentRow: View {
     let owner: String
     @ObservedObject var downloads: StudyDownloads
     var showsBrowser = true
+    var subject: String? = nil
     var refresh: (() async throws -> Attachment?)? = nil
     @Environment(\.openURL) private var openURL
     @State private var preview: URL?
@@ -339,7 +342,7 @@ struct StudyAttachmentRow: View {
     }
 
     private func downloadButton(_ title: String) -> some View {
-        Button(title) { downloads.start(file, owner: owner, refresh: refresh) }.buttonStyle(EekrButtonStyle())
+        Button(title) { downloads.start(file, owner: owner, subject: subject, refresh: refresh) }.buttonStyle(EekrButtonStyle())
     }
 }
 
@@ -349,15 +352,24 @@ struct StudyFilesScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.eekr) private var palette
     @State private var files: [URL] = []
+    @State private var groupBySubject = true
     @State private var query = ""
     @State private var importing = false
     @State private var scanning = false
     @State private var recognize = false
     @State private var preview: URL?
     @State private var message = ""
+    private func subject(_ url: URL) -> String {
+        let tags = downloads.transfers.filter { transfer in
+            guard transfer.owner == owner, case let .saved(file) = transfer.state else { return false }
+            return file.standardizedFileURL == url.standardizedFileURL
+        }.compactMap(\.subject)
+        return tags.isEmpty ? "Без предмета" : Array(Set(tags)).sorted().joined(separator: " · ")
+    }
     private var visibleFiles: [URL] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return files.filter { term.isEmpty || $0.lastPathComponent.localizedCaseInsensitiveContains(term) }
+        return files.filter { term.isEmpty || $0.lastPathComponent.localizedCaseInsensitiveContains(term) || subject($0).localizedCaseInsensitiveContains(term) }
+            .sorted { groupBySubject && subject($0) != subject($1) ? subject($0) < subject($1) : $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
     var body: some View {
         NavigationStack {
@@ -367,11 +379,12 @@ struct StudyFilesScreen: View {
                     EekrCard {
                         Text("Загрузки").font(EekrType.brand(14))
                         ForEach(transfers) { transfer in
-                            StudyAttachmentRow(file: transfer.file, owner: owner, downloads: downloads, showsBrowser: false)
+                            StudyAttachmentRow(file: transfer.file, owner: owner, downloads: downloads, showsBrowser: false, subject: transfer.subject)
                         }
                     }
                 }
-                EekrField(label: "Поиск по названию", value: $query)
+                EekrField(label: "Поиск по названию или предмету", value: $query)
+                Toggle("Группировать по предметам", isOn: $groupBySubject)
                 if VNDocumentCameraViewController.isSupported {
                     Toggle("Распознавать текст скана", isOn: $recognize)
                     Button("Сканировать конспект в PDF") { scanning = true }.buttonStyle(EekrButtonStyle())
@@ -381,6 +394,7 @@ struct StudyFilesScreen: View {
                 if files.isEmpty { EekrEmpty(title: "Файлов пока нет", detail: "Скачай вложение из задания или добавь свой документ.") }
                 if !files.isEmpty && visibleFiles.isEmpty { EekrCaption("Ничего не найдено") }
                 ForEach(visibleFiles, id: \.self) { file in
+                    if groupBySubject, visibleFiles.first(where: { subject($0) == subject(file) }) == file { EekrCaption(subject(file), tone: palette.accent) }
                     EekrCard {
                         Label(file.lastPathComponent, systemImage: "doc")
                         if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
