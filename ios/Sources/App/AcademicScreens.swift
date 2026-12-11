@@ -19,6 +19,13 @@ struct GradeCarousel: View {
         return (store.data.grades.map { CardEntry(grade: $0, final: false) } + final.map { CardEntry(grade: $0, final: true) })
             .filter { seen.insert($0.id).inserted }.sorted { $0.grade.date > $1.grade.date }
     }
+    private var cardWidth: CGFloat {
+        switch store.prefs.carouselSize {
+        case "Компактный": return 126
+        case "Крупный": return 208
+        default: return 164
+        }
+    }
     var body: some View {
         EekrCard {
             HStack {
@@ -33,10 +40,13 @@ struct GradeCarousel: View {
                         ForEach(Array(entries.prefix(max(1, min(100, store.prefs.carouselLimit ?? 12))))) { entry in
                             let grade = entry.grade
                             Button {
-                                if store.prefs.haptics { UISelectionFeedbackGenerator().selectionChanged() }
+                                if store.prefs.haptics && store.prefs.carouselHaptics != false { UISelectionFeedbackGenerator().selectionChanged() }
                                 selected = grade
                             } label: {
                                 VStack(alignment: .leading, spacing: 8) {
+                                    if store.prefs.carouselDateGroups == true && entries.first(where: { $0.grade.date.prefix(10) == grade.date.prefix(10) })?.id == entry.id {
+                                        EekrCaption(grade.date.isEmpty ? "Без даты" : String(grade.date.prefix(10)), tone: palette.accent)
+                                    }
                                     HStack {
                                         Text(grade.value).font(EekrType.brand(30, .title))
                                             .foregroundStyle(Color(eekrHex: gradeColorHex(grade.value, custom: store.prefs.gradeColors ?? [:])))
@@ -48,19 +58,32 @@ struct GradeCarousel: View {
                                     }
                                     Text(grade.subject).font(EekrType.body(14)).lineLimit(2)
                                     if entry.final { EekrCaption("Итоговая", tone: palette.accent) }
-                                    if let type = grade.workType { EekrCaption(type) }
-                                    if let lessonDate = grade.lessonDate { EekrCaption("Работа · " + lessonDate) }
-                                    if store.prefs.showGradeDate != false { EekrCaption(grade.date.isEmpty ? "Дата не указана" : "Выставлена · " + String(grade.date.prefix(10))) }
+                                    if store.prefs.showGradeWork != false, let type = grade.workType { EekrCaption(type) }
+                                    if store.prefs.showGradeDate != false, let lessonDate = grade.lessonDate { EekrCaption("Работа · " + lessonDate) }
+                                    if store.prefs.showGradeDate != false {
+                                        let prefix = store.prefs.carouselDateGroups == true ? "Дата · " : "Выставлена · "
+                                        EekrCaption(grade.date.isEmpty ? "Дата не указана" : prefix + String(grade.date.prefix(10)))
+                                    }
                                     if store.prefs.showGradeWeight != false, let weight = grade.weight { EekrCaption("Вес · " + formattedAverage(weight)) }
                                 }
-                                .padding(12).frame(width: 164, alignment: .leading)
+                                .padding(12).frame(width: cardWidth, alignment: .leading)
                                 .background(palette.raised, in: RoundedRectangle(cornerRadius: 16))
                                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(palette.border))
                             }.buttonStyle(.plain)
                         }
                     }.scrollTargetLayout()
                 }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
-                if let average = average(store.data.grades) { EekrCaption("Средний по кэшу (расчётный) · " + formattedAverage(average)) }
+                if store.prefs.showGradeAverage != false, let average = average(store.data.grades) { EekrCaption("Средний по кэшу (расчётный) · " + formattedAverage(average)) }
+                let today = store.clock.day(Date())
+                if let period = store.data.reportingPeriods?.last(where: { $0.start <= today && today <= $0.end }),
+                   let report = store.data.analytics?[period.id] {
+                    if store.prefs.showGradeAttendance != false, let attendance = report.attendance {
+                        EekrCaption("Посещаемость · " + attendance.keys.sorted().map { $0 + ": " + String(attendance[$0] ?? 0) }.joined(separator: " · "))
+                    }
+                    if store.prefs.showGradeRank == true {
+                        ForEach(Array((report.ranks ?? []).prefix(3))) { rank in EekrCaption(rank.subject + " · " + String(rank.position) + " из " + String(rank.participants)) }
+                    }
+                }
             }
         }
         .sheet(item: $selected) { GradeDetails(store: store, grade: $0) }
@@ -300,6 +323,28 @@ struct AcademicSettings: View {
             Toggle("Итоговые оценки", isOn: Binding(get: { store.prefs.showFinalInCarousel != false }, set: { v in store.configure { $0.showFinalInCarousel = v } }))
             Toggle("Дата оценки", isOn: Binding(get: { store.prefs.showGradeDate != false }, set: { v in store.configure { $0.showGradeDate = v } }))
             Toggle("Вес оценки", isOn: Binding(get: { store.prefs.showGradeWeight != false }, set: { v in store.configure { $0.showGradeWeight = v } }))
+            Toggle("Карусель на главной", isOn: Binding(get: { store.prefs.dashboard.contains("grades") }, set: { value in
+                store.configure { p in if value && !p.dashboard.contains("grades") { p.dashboard.append("grades") }; if !value { p.dashboard.removeAll { $0 == "grades" } } }
+            }))
+            EekrMenu("Размер карточек", value: store.prefs.carouselSize ?? "Стандартный") {
+                ForEach(["Компактный", "Стандартный", "Крупный"], id: \.self) { size in Button(size) { store.configure { $0.carouselSize = size } } }
+            }
+            EekrMenu("Вид журнала по умолчанию", value: store.prefs.journalMode ?? "Таблица") {
+                ForEach(journalModes, id: \.self) { mode in Button(mode) { store.configure { $0.journalMode = mode } } }
+            }
+            Toggle("Группировать по дате", isOn: Binding(get: { store.prefs.carouselDateGroups == true }, set: { v in store.configure { $0.carouselDateGroups = v } }))
+            Toggle("Тип работы", isOn: Binding(get: { store.prefs.showGradeWork != false }, set: { v in store.configure { $0.showGradeWork = v } }))
+            Toggle("Средний балл", isOn: Binding(get: { store.prefs.showGradeAverage != false }, set: { v in store.configure { $0.showGradeAverage = v } }))
+            Toggle("Посещаемость", isOn: Binding(get: { store.prefs.showGradeAttendance != false }, set: { v in store.configure { $0.showGradeAttendance = v } }))
+            Toggle("Рейтинг", isOn: Binding(get: { store.prefs.showGradeRank == true }, set: { v in store.configure { $0.showGradeRank = v } }))
+            Toggle("Отклик карточек", isOn: Binding(get: { store.prefs.carouselHaptics != false }, set: { v in store.configure { $0.carouselHaptics = v } }))
+            Button("Сбросить параметры успеваемости") {
+                store.configure { p in
+                    p.carouselLimit = nil; p.carouselSize = nil; p.carouselDateGroups = nil; p.journalMode = nil
+                    p.showFinalInCarousel = nil; p.showGradeDate = nil; p.showGradeWeight = nil; p.showGradeWork = nil
+                    p.showGradeAverage = nil; p.showGradeAttendance = nil; p.showGradeRank = nil; p.carouselHaptics = nil; p.gradeColors = nil
+                }
+            }.buttonStyle(EekrButtonStyle())
             EekrMenu("Цвет оценки", value: selectedColor) {
                 ForEach(["5","4","3","2","1","other"], id: \.self) { key in Button(key == "other" ? "Другие" : key) { selectedColor = key; colorValue = gradeColorHex(key, custom: store.prefs.gradeColors ?? [:]) } }
             }

@@ -53,7 +53,7 @@ final class ApiCompatibilityTests: XCTestCase {
             return ApiReply(status: 404, body: Data())
         }, delay: { _ in })
         let account = Account(id: "123", person: "456", name: "College", groups: [], schools: [], schoolId: "987", groupId: "789")
-        let clock = StudyClock(zone: .gmt)
+        let clock = StudyClock(zone: TimeZone(secondsFromGMT: 0)!)
         let rows = try await client.homework(account, "2026-12-05", clock, "test") ?? []
         let files = try XCTUnwrap(rows.first?.attachments)
         XCTAssertEqual(files.map(\.name), ["Рабочий лист.pdf", "Фотография.png", "Описание.txt", "Упражнение.docx"])
@@ -84,7 +84,7 @@ final class ApiCompatibilityTests: XCTestCase {
             return ApiReply(status: 403, body: Data())
         }, delay: { _ in })
         let account = Account(id: "123", person: "456", name: "College", groups: [], schools: [], schoolId: "987", groupId: "789")
-        let clock = StudyClock(zone: .gmt)
+        let clock = StudyClock(zone: TimeZone(secondsFromGMT: 0)!)
         let periods = try await client.periods(account, clock, "test")
         let period = try XCTUnwrap(periods.first)
         let report = try await client.analytics(account, period, "2026-12-05", [], "test")
@@ -98,7 +98,9 @@ final class ApiCompatibilityTests: XCTestCase {
         let journal = try await client.journal(account, period, "2026-12-05", [], "test")
         XCTAssertEqual(journal.marks?.count, 2)
         XCTAssertEqual(journal.final?.first?.value, report.final?.first?.value)
-        XCTAssertNil(journal.ranks)
+        XCTAssertEqual(journal.ranks?.first?.position, 2)
+        XCTAssertEqual(journal.officialAverages?["Математика"], 4.5)
+        XCTAssertEqual(journal.attendance, ["late": 1])
 
         let locked = DnevnikClient(transport: { _, _ in ApiReply(status: 403, body: Data()) }, delay: { _ in })
         let denied = try await locked.analytics(account, period, "2026-12-05", [], "test")
@@ -108,7 +110,7 @@ final class ApiCompatibilityTests: XCTestCase {
     }
 
     func testWeekParityBeforeAnchor() {
-        let clock = StudyClock(zone: .gmt)
+        let clock = StudyClock(zone: TimeZone(secondsFromGMT: 0)!)
         let rules = ScheduleAppearance(anchor: "2026-12-02", odd: false)
         XCTAssertEqual(rules.weekLabel("2026-11-25", clock), "Нечётная неделя")
         XCTAssertEqual(rules.weekLabel("2026-12-06", clock), "Чётная неделя")

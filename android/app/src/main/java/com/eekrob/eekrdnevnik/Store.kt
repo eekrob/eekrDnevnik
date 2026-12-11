@@ -513,10 +513,11 @@ class DnevnikStore(private val context: Context) {
             ?: throw ApiFailure(404, "Журнал оценок")
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: throw ApiFailure(401, "Журнал оценок")
         val report = api.journal(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
-        editData(account.cacheKey) {
+        editData(account.cacheKey, detect = { before, now -> analyticsEvents(before.analytics[period.id], report, period, now) }) {
             val previous = it.analytics[period.id] ?: PeriodAnalytics()
-            val next = it.copy(analytics = it.analytics + (period.id to previous.merge(report)))
-            if (report.final != null) next.record(SyncSection.FINAL, System.currentTimeMillis(), 200) else next
+            it.copy(analytics = it.analytics + (period.id to previous.merge(report)))
+                .record(SyncSection.FINAL, System.currentTimeMillis(), if (report.final != null) 200 else 206)
+                .record(SyncSection.ATTENDANCE, System.currentTimeMillis(), if (report.attendance != null) 200 else 206)
         }
     }
 
@@ -525,21 +526,22 @@ class DnevnikStore(private val context: Context) {
         val account = current.account?.takeIf { it.groupId.isNotBlank() && it.person.isNotBlank() } ?: return
         val token = runInterruptible(Dispatchers.IO) { vault.get(account.id) } ?: return
         val analytics = api.analytics(account, period, LocalDate.now(current.zoneId()).toString(), current.data.lessons, token)
-        editData(account.cacheKey) { val previous = it.analytics[period.id] ?: PeriodAnalytics()
-            var next = it.copy(analytics = it.analytics + (period.id to previous.merge(analytics)))
-                .record(SyncSection.ANALYTICS, System.currentTimeMillis(), 200)
-            if (analytics.final != null) next = next.record(SyncSection.FINAL, System.currentTimeMillis(), 200)
-            if (analytics.attendance != null) next = next.record(SyncSection.ATTENDANCE, System.currentTimeMillis(), 200)
-            next }
+        editData(account.cacheKey, detect = { before, now -> analyticsEvents(before.analytics[period.id], analytics, period, now) }) {
+            val previous = it.analytics[period.id] ?: PeriodAnalytics()
+            it.copy(analytics = it.analytics + (period.id to previous.merge(analytics)))
+                .record(SyncSection.ANALYTICS, System.currentTimeMillis(), if (listOf(analytics.marks, analytics.final, analytics.attendance, analytics.ranks).all { it != null }) 200 else 206)
+                .record(SyncSection.FINAL, System.currentTimeMillis(), if (analytics.final != null) 200 else 206)
+                .record(SyncSection.ATTENDANCE, System.currentTimeMillis(), if (analytics.attendance != null) 200 else 206)
+        }
     }
 
-    suspend fun editData(expectedAccount: String? = null, update: (Snapshot) -> Snapshot) = lock.withLock {
+    suspend fun editData(expectedAccount: String? = null, detect: ((Snapshot, Long) -> List<AcademicEvent>)? = null, update: (Snapshot) -> Snapshot) = lock.withLock {
         if (expectedAccount != null && (mutable.value.account?.cacheKey ?: if (mutable.value.manual) "manual" else null) != expectedAccount) return@withLock
         val current = mutable.value
         if (!current.linked) return@withLock
         var data = update(current.data)
         val now = System.currentTimeMillis()
-        val newEvents = if (current.demo) emptyList() else goalEvents(current.data, data, now)
+        val newEvents = if (current.demo) emptyList() else goalEvents(current.data, data, now) + detect?.invoke(current.data, now).orEmpty()
         if (newEvents.isNotEmpty()) data = data.appendEvents(newEvents, now, current.prefs.historyDays)
         val key = current.account?.cacheKey ?: if (current.manual) "manual" else "demo"
         if (!current.demo) db.put(SnapshotRow(key, current.account?.id ?: key, json.encodeToString(data)))

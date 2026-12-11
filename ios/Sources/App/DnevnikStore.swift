@@ -445,6 +445,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             cached[period.id] = (cached[period.id] ?? PeriodAnalytics()).merging(report)
             $0.analytics = cached
             $0.record(.final, at: epochMs(), status: report.final != nil ? 200 : 206)
+            $0.record(.attendance, at: epochMs(), status: report.attendance != nil ? 200 : 206)
         }
         if generation == id { await StudyNotifications.events(eventRows, prefs, clock: clock) }
     }

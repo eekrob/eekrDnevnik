@@ -48,14 +48,15 @@ fun GradeCarousel(state: AppState) {
         if (rows.isEmpty()) Caption("Нет оценок в кэше")
         else {
             val pager = rememberPagerState(pageCount = { rows.size })
-            HorizontalPager(state = pager, pageSize = androidx.compose.foundation.pager.PageSize.Fixed(172.dp),
+            HorizontalPager(state = pager, pageSize = androidx.compose.foundation.pager.PageSize.Fixed(when (state.prefs.carouselSize) { "Компактный" -> 136.dp; "Крупный" -> 216.dp; else -> 172.dp }),
                 pageSpacing = 10.dp, modifier = Modifier.fillMaxWidth()) { index ->
                 val (grade, finalMark) = rows[index]
                 Column(Modifier.fillMaxWidth().background(Eekr.current.raised, RoundedCornerShape(16.dp))
                     .clickable {
-                        if (state.prefs.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (state.prefs.haptics && state.prefs.carouselHaptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         selected = grade
                     }.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (state.prefs.carouselDateGroups && (index == 0 || rows[index - 1].first.date.take(10) != grade.date.take(10))) Caption(grade.date.take(10).ifBlank { "Без даты" }, Eekr.current.accent)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(grade.value, color = gradeColor(grade, state.prefs), fontFamily = EekrBrand.current, fontSize = 30.sp)
                         Spacer(Modifier.weight(1f))
@@ -64,14 +65,17 @@ fun GradeCarousel(state: AppState) {
                     }
                     Text(grade.subject, maxLines = 2)
                     if (finalMark) Caption("Итоговая", Eekr.current.accent)
-                    grade.workType?.let { Caption(it) }
-                    grade.lessonDate?.let { Caption("Работа · $it") }
+                    if (state.prefs.showGradeWork) grade.workType?.let { Caption(it) }
+                    if (state.prefs.showGradeDate) grade.lessonDate?.let { Caption("Работа · $it") }
                     if (state.prefs.showGradeDate) Caption(grade.date.take(10).let { if (it.isBlank()) "Дата не указана" else "Выставлена · $it" })
                     if (state.prefs.showGradeWeight) grade.weight?.let { Caption("Вес · ${formatAverage(it)}") }
                 }
             }
             Caption("${pager.currentPage + 1} / ${rows.size}")
-            average(state.data.grades)?.let { Caption("Средний по кэшу (расчётный) · ${formatAverage(it)}") }
+            if (state.prefs.showGradeAverage) average(state.data.grades)?.let { Caption("Средний по кэшу (расчётный) · ${formatAverage(it)}") }
+            val report = period?.let { state.data.analytics[it.id] }
+            if (state.prefs.showGradeAttendance) report?.attendance?.let { counts -> Caption("Посещаемость · " + counts.entries.sortedBy { it.key }.joinToString(" · ") { "${it.key}: ${it.value}" }) }
+            if (state.prefs.showGradeRank) report?.ranks.orEmpty().take(3).forEach { rank -> Caption("${rank.subject} · ${rank.position} из ${rank.participants}") }
         }
     }
     if (journal) JournalDialog(state) { journal = false }
@@ -254,6 +258,18 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
         EekrToggle("Итоговые оценки", prefs.showFinalInCarousel) { v -> change { it.copy(showFinalInCarousel = v) } }
         EekrToggle("Дата оценки", prefs.showGradeDate) { v -> change { it.copy(showGradeDate = v) } }
         EekrToggle("Вес оценки", prefs.showGradeWeight) { v -> change { it.copy(showGradeWeight = v) } }
+        EekrToggle("Карусель на главной", "grades" in prefs.dashboard) { v -> change { p -> p.copy(dashboard = if (v) (p.dashboard + "grades").distinct() else p.dashboard - "grades") } }
+        EekrMenu("Размер · " + prefs.carouselSize, listOf("Компактный", "Стандартный", "Крупный"), { it }) { size -> change { it.copy(carouselSize = size) } }
+        EekrMenu("Вид журнала · " + prefs.journalMode, journalModes, { it }) { mode -> change { it.copy(journalMode = mode) } }
+        EekrToggle("Группировать по дате", prefs.carouselDateGroups) { v -> change { it.copy(carouselDateGroups = v) } }
+        EekrToggle("Тип работы", prefs.showGradeWork) { v -> change { it.copy(showGradeWork = v) } }
+        EekrToggle("Средний балл", prefs.showGradeAverage) { v -> change { it.copy(showGradeAverage = v) } }
+        EekrToggle("Посещаемость", prefs.showGradeAttendance) { v -> change { it.copy(showGradeAttendance = v) } }
+        EekrToggle("Рейтинг", prefs.showGradeRank) { v -> change { it.copy(showGradeRank = v) } }
+        EekrToggle("Отклик карточек", prefs.carouselHaptics) { v -> change { it.copy(carouselHaptics = v) } }
+        EekrButton("Сбросить параметры успеваемости") { change { it.copy(carouselLimit = 12, carouselSize = "Стандартный", carouselDateGroups = false,
+            journalMode = "Таблица", showFinalInCarousel = true, showGradeDate = true, showGradeWeight = true, showGradeWork = true, showGradeAverage = true,
+            showGradeAttendance = true, showGradeRank = false, carouselHaptics = true, gradeColors = emptyMap()) } }
         EekrMenu("Цвет · $key", listOf("5", "4", "3", "2", "1", "other"), { if (it == "other") "Другие" else it }) { key = it }
         EekrField(value, { value = it.uppercase().removePrefix("#").take(6) }, "HEX RRGGBB")
         EekrButton("Сохранить цвет", enabled = value.matches(Regex("[A-F0-9]{6}"))) { change { it.copy(gradeColors = it.gradeColors + (key to value)) } }

@@ -313,12 +313,11 @@ class DnevnikApi(
         val end = minOf(date, period.end)
         if (end < period.start) return PeriodAnalytics(marks = emptyList())
         val marks = grades(account, period.start, end, lessons, token)
-        val official = try { finalGrades(account, period, token) } catch (e: ApiFailure) {
-            if (e.status == 401) throw e
-            null
-        }
-        val subjects = limited { subjectCatalog(account, token).values.sorted() }
-        return PeriodAnalytics(marks = marks, final = official, subjects = subjects)
+        val official = journalOptional { finalGrades(account, period, token) }
+        val attendance = journalOptional { attendance(account, period.start, end, lessons, token) }
+        val ranking = journalOptional { ranks(account, period.id, end, token) }
+        val subjects = ranking?.subjects ?: journalOptional { subjectCatalog(account, token).values.sorted() }
+        return PeriodAnalytics(marks, official, attendance?.counts, ranking?.ranks, ranking?.averages, subjects, attendance?.records)
     }
 
     suspend fun analytics(account: Account, period: ReportingPeriod, date: String, lessons: List<Lesson>, token: String): PeriodAnalytics = coroutineScope {
@@ -332,6 +331,9 @@ class DnevnikApi(
         val rank = ranks.await()
         PeriodAnalytics(grades.await(), final.await(), report?.counts, rank?.ranks, rank?.averages, rank?.subjects, report?.records)
     }
+
+    private suspend fun <T> journalOptional(operation: suspend () -> T): T? = try { operation() }
+        catch (failure: ApiFailure) { if (failure.status == 401) throw failure else null }
 
     private suspend fun <T> limited(operation: suspend () -> T): T? = try { operation() }
         catch (failure: ApiFailure) { if (failure.status !in listOf(401, 429)) null else throw failure }

@@ -129,7 +129,10 @@ import kotlin.math.ceil
     val glassRadius: Float = 30f, val glassHighlights: Boolean = true, val glassMotion: Boolean = true, val glassNav: Boolean = true,
     val glassCards: Boolean = true, val glassButtons: Boolean = false, val glassHeader: Boolean = false,
     val glassHighlightStrength: Float = .75f, val glassTint: Float = .12f,
-    val disabledNoticeTypes: List<String> = emptyList(), val dashboardDensity: String = "system"
+    val disabledNoticeTypes: List<String> = emptyList(), val dashboardDensity: String = "system",
+    val journalMode: String = "Таблица", val carouselSize: String = "Стандартный",
+    val showGradeWork: Boolean = true, val showGradeAverage: Boolean = true, val showGradeAttendance: Boolean = true,
+    val showGradeRank: Boolean = false, val carouselDateGroups: Boolean = false, val carouselHaptics: Boolean = true
 ) {
     fun zoneId(schoolOffsetSeconds: Int? = null): ZoneId =
         zone.takeIf(String::isNotBlank)?.let { runCatching { ZoneId.of(it) }.getOrNull() }

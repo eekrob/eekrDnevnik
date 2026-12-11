@@ -343,11 +343,13 @@ actor DnevnikClient {
         let end = min(date, period.end)
         guard end >= period.start else { return PeriodAnalytics(marks: []) }
         let marks = try await grades(account, period.start, end, lessons, token)
-        var official: [Grade]? = nil
-        do { official = try await finalGrades(account, period, token) }
-        catch let failure as ApiFailure where failure.status != 401 {}
-        let subjects = try await limited { try await self.subjectCatalog(account, token).values.sorted() }
-        return PeriodAnalytics(marks: marks, final: official, subjects: subjects)
+        let official = try await journalOptional { try await self.finalGrades(account, period, token) }
+        let attendance = try await journalOptional { try await self.attendance(account, period.start, end, lessons, token) }
+        let ranking = try await journalOptional { try await self.ranks(account, period.id, end, token) }
+        var subjects = ranking?.subjects
+        if subjects == nil { subjects = try await journalOptional { try await self.subjectCatalog(account, token).values.sorted() } }
+        return PeriodAnalytics(marks: marks, final: official, attendance: attendance?.counts, ranks: ranking?.ranks,
+                               officialAverages: ranking?.averages, subjects: subjects, attendanceRecords: attendance?.records)
     }
 
     func analytics(_ account: Account, _ period: ReportingPeriod, _ date: String, _ lessons: [Lesson], _ token: String) async throws -> PeriodAnalytics {
@@ -361,6 +363,11 @@ actor DnevnikClient {
         let ranking = try await ranks
         return try await PeriodAnalytics(marks: marks, final: official, attendance: report?.counts, ranks: ranking?.ranks,
                                          officialAverages: ranking?.averages, subjects: ranking?.subjects, attendanceRecords: report?.records)
+    }
+
+    private func journalOptional<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T? {
+        do { return try await operation() }
+        catch let failure as ApiFailure where failure.status != 401 { return nil }
     }
 
     private func limited<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T? {

@@ -232,6 +232,14 @@ struct Preferences: Codable, Sendable {
     var homeworkLead: Int?
     var disabledNoticeTypes: [String]?
     var dashboardDensity: String?
+    var journalMode: String?
+    var carouselSize: String?
+    var showGradeWork: Bool?
+    var showGradeAverage: Bool?
+    var showGradeAttendance: Bool?
+    var showGradeRank: Bool?
+    var carouselDateGroups: Bool?
+    var carouselHaptics: Bool?
     var clock: StudyClock { StudyClock(zone: TimeZone(identifier: zone) ?? .current) }
 }
 
