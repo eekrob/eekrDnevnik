@@ -46,6 +46,7 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
     val marks = if (account == null) state.data.grades else report?.marks
     var query by remember { mutableStateOf("") }
     var sorting by remember { mutableStateOf("По алфавиту") }
+    var controlsExpanded by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(state.prefs.journalMode.takeIf { it in journalModes } ?: "Таблица") }
     val compact = mode == "Компактная таблица"
     val table = mode == "Таблица" || compact
@@ -108,7 +109,7 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
             color = if (glass) Color.Transparent else Eekr.current.surface) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Журнал оценок", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    Text("Журнал оценок", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 2)
                     TextButton(onClick = close) { Text("Готово") }
                 }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -123,7 +124,10 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
                             Caption(message, Eekr.current.warning)
                             EekrButton("Повторить") { retry++ }
                         }
-                        if (rows.isNotEmpty()) {
+                        if (marks != null || rows.isNotEmpty()) {
+                            EekrButton(if (controlsExpanded) "Скрыть фильтры" else "Фильтры и режим · $mode") { controlsExpanded = !controlsExpanded }
+                        }
+                        if (controlsExpanded) {
                             EekrField(query, { query = it }, "Поиск предмета")
                             EekrMenu(sorting, listOf("По алфавиту", "По среднему", "Сначала низкий средний", "По количеству", "По последней активности"), { it }) { sorting = it }
                             EekrMenu(mode, journalModes, { it }) { mode = it }
@@ -133,10 +137,10 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
                             EekrMenu("Экспорт PNG / PDF / CSV", listOf("PNG","PDF","CSV"), { it }) { kind ->
                                 runCatching { shareJournal(context, rows, official, kind) }.onFailure { message = "Не удалось подготовить файл. Для большого журнала выбери PDF или CSV." }
                             }
-                            Caption("Среднее: официальное при наличии (✓), иначе расчётное (~)")
-
+                            EekrButton("Сбросить фильтры") { query = ""; markFilter = "Все"; workFilter = "Все"; sorting = "По алфавиту" }
                         }
-                        else if (marks != null) Caption("Оценок за этот период пока нет")
+                        if (rows.isEmpty() && marks != null) Caption(if (query.isBlank()) "Оценок за этот период пока нет" else "Нет совпадений · измени поиск")
+                        if (rows.isNotEmpty()) Caption("✓ официальное среднее · ~ расчётное")
                     }
                     if (rows.isNotEmpty() && table) stickyHeader {
                         Row(Modifier.horizontalScroll(scroll).background(Eekr.current.surface).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

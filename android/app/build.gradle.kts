@@ -51,6 +51,7 @@ android {
         applicationId = namespace
         minSdk = 26
         targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = providers.environmentVariable("EEKR_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.environmentVariable("EEKR_VERSION").orNull ?: "0.2.0"
     }
@@ -101,6 +102,8 @@ dependencies {
     implementation("androidx.glance:glance-appwidget:1.1.1")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250107")
 }

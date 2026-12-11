@@ -87,3 +87,9 @@ for name, landscape in [("dashboard-portrait.png", False), ("schedule-landscape.
     width, height = unpack(">II", data[16:24])
     assert (width > height) == landscape, (path, width, height)
 PY
+
+if [[ -n "${2:-}" ]]; then
+    adb install -r "$2"
+    adb shell am instrument -w -e class com.eekrob.eekrdnevnik.OcrDeviceTest "$package.test/androidx.test.runner.AndroidJUnitRunner" | tee out/android-screenshots/ocr-test.txt
+    grep -q 'OK (1 test)' out/android-screenshots/ocr-test.txt
+fi

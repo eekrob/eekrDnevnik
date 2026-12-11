@@ -14,4 +14,13 @@ if [[ -n "${EEKR_ANDROID_KEYSTORE:-}" ]]; then
 else
   cp "$build/apk/release/app-release-unsigned.apk" out/android/eekrDnevnik-unsigned.apk
 fi
-for package in out/android/*; do test -s "$package"; unzip -tq "$package"; done
+for package in out/android/*; do
+  test -s "$package"
+  unzip -tq "$package"
+  python3 - "$package" <<'PY_CHECK'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    for model, size in [("rus",3861738),("eng",4113088)]:
+        assert z.getinfo("assets/tessdata/"+model+".traineddata").file_size == size, model
+PY_CHECK
+done

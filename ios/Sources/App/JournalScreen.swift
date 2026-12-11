@@ -12,6 +12,7 @@ struct JournalScreen: View {
     @State private var sorting = "По алфавиту"
     @State private var query = ""
     @State private var mode = ""
+    @State private var controlsExpanded = false
     @State private var markFilter = "Все"
     @State private var workFilter = "Все"
     @State private var subjectDetails: JournalRow?
@@ -91,9 +92,11 @@ struct JournalScreen: View {
                     Button("Повторить") { retry += 1 }.buttonStyle(EekrButtonStyle())
                 }
                 if marks != nil || !rows.isEmpty {
-                    if rows.isEmpty { Text("Оценок за этот период пока нет") }
+                    Button(controlsExpanded ? "Скрыть фильтры" : "Фильтры и режим · " + displayMode) { controlsExpanded.toggle() }.buttonStyle(EekrButtonStyle())
+                    if controlsExpanded { journalControls }
+                    if rows.isEmpty { Text(query.isEmpty ? "Оценок за этот период пока нет" : "Нет совпадений · измени поиск") }
                     else {
-                        journalControls
+                        EekrCaption("✓ официальное среднее · ~ расчётное")
                         if table { journalTable(rows) }
                         else {
                             ForEach(rows) { row in subjectCard(row, official: official[row.subject], attendance: attendance[row.subject] ?? []) }
@@ -136,7 +139,7 @@ struct JournalScreen: View {
         }
         if let export { ShareLink(item: export) { Label("Поделиться " + export.pathExtension.uppercased(), systemImage: "square.and.arrow.up") }.buttonStyle(EekrButtonStyle()) }
         if !exportError.isEmpty { EekrCaption(exportError, tone: palette.warning) }
-        EekrCaption("Среднее: официальное при наличии (✓), иначе расчётное (~)")
+        Button("Сбросить фильтры") { query = ""; markFilter = "Все"; workFilter = "Все"; sorting = "По алфавиту" }.buttonStyle(EekrButtonStyle())
     }
     private func journalTable(_ rows: [JournalRow]) -> some View {
         ScrollView(.horizontal) {
