@@ -243,6 +243,16 @@ struct Preferences: Codable, Sendable {
     var showGradeRank: Bool?
     var carouselDateGroups: Bool?
     var carouselHaptics: Bool?
+    var eventPreviewLimit: Int?
+    var eventPreviewCategories: [EventCategory]?
+    var eventPreviewUnreadOnly: Bool?
+    var eventGroupMode: String?
+    var eventOldestFirst: Bool?
+    var notificationDays: [Int]?
+    var hideGradeDetails: Bool?
+    var hideHomeworkDetails: Bool?
+    var hidePersonalDetails: Bool?
+    var noticeSound: Bool?
     var clock: StudyClock { StudyClock(zone: TimeZone(identifier: zone) ?? .current) }
 }
 

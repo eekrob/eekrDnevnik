@@ -97,7 +97,7 @@ object Notifications {
 
     fun events(context: Context, events: List<AcademicEvent>, state: AppState) {
         val prefs = state.prefs
-        if (!prefs.notifications || prefs.quiet) return
+        if (!prefs.notifications || prefs.quiet || !prefs.allowsDay(Instant.now(), state.zoneId())) return
         val allowed = events.filter { prefs.allowsNotice(it) && !(it.title == "Приближается срок задания" && prefs.allowsNotice("homework", EventCategory.HOMEWORK)) }
         val grades = allowed.filter { it.category == EventCategory.GRADES }
         val grouped = if (prefs.groupGradeNotifications && grades.size > 1) grades else emptyList()
@@ -118,9 +118,9 @@ object Notifications {
         val first = events.firstOrNull() ?: return
         val multiple = events.size > 1
         notice(context, first.id.hashCode(), if (multiple) "Изменения оценок" else first.title,
-            if (prefs.hideEventDetails || prefs.biometric) "Открой eekrDnevnik для подробностей"
+            if (prefs.redact(first.category)) "Открой eekrDnevnik для подробностей"
             else if (multiple) "Записей: ${events.size}" else first.detail,
-            if (multiple) "events" else "events/" + Uri.encode(first.id))
+            if (multiple) "events" else "events/" + Uri.encode(first.id), quiet = !prefs.noticeSound)
     }
 
     fun startLive(context: Context, state: AppState, homework: Boolean = false) {
@@ -194,7 +194,7 @@ object Notifications {
         val today = LocalDate.now(zone)
         val source = state.account?.cacheKey ?: "manual"
         fun enqueue(id: String, at: Instant?, kind: String) {
-            if (at == null || !at.isAfter(now)) return
+            if (at == null || !at.isAfter(now) || !state.prefs.allowsDay(at, zone)) return
             val request = OneTimeWorkRequestBuilder<LocalEventWorker>().addTag(REMINDER_TAG)
                 .setInitialDelay(at.toEpochMilli() - now.toEpochMilli(), TimeUnit.MILLISECONDS)
                 .setInputData(workDataOf("owner" to source, "id" to id, "kind" to kind, "at" to at.toEpochMilli())).build()
@@ -258,7 +258,8 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
             return Result.success()
         val at = inputData.getLong("at", 0)
         if (System.currentTimeMillis() - at > 35 * 60_000) return Result.success()
-        val silent = state.prefs.quiet || NotificationEngine.quietEnd(Instant.now(), state.zoneId(), state.prefs.quietStart, state.prefs.quietEnd) != null
+        if (!state.prefs.allowsDay(Instant.now(), state.zoneId())) return Result.success()
+        val silent = !state.prefs.noticeSound || state.prefs.quiet || NotificationEngine.quietEnd(Instant.now(), state.zoneId(), state.prefs.quietStart, state.prefs.quietEnd) != null
         val id = inputData.getString("id")
         val kind = inputData.getString("kind")
         if (kind == "summary") {
@@ -270,12 +271,12 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
         } else if (kind == "homework") {
             if (!state.prefs.allowsNotice("homework", EventCategory.HOMEWORK)) return Result.success()
             state.data.tasks.firstOrNull { it.id == id && it.id !in state.data.done }?.let {
-                Notifications.notice(applicationContext, "due-$id".hashCode(), "Напоминание о задании", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.subject, "homework", silent)
+                Notifications.notice(applicationContext, "due-$id".hashCode(), "Напоминание о задании", if (state.prefs.redact(EventCategory.HOMEWORK)) "Открой приложение" else it.subject, "homework", silent)
             }
         } else if (kind == "personal") {
             if (!state.prefs.allowsNotice("personal", EventCategory.HOMEWORK)) return Result.success()
             state.data.study.reminders.firstOrNull { it.id == id && it.deadline == at }?.let {
-                Notifications.notice(applicationContext, "personal-$id".hashCode(), "Учебное напоминание", if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else it.title, "homework", silent)
+                Notifications.notice(applicationContext, "personal-$id".hashCode(), "Учебное напоминание", if (state.prefs.redact(EventCategory.HOMEWORK)) "Открой приложение" else it.title, "homework", silent)
             }
         } else if (kind == "timer") {
             if (!state.prefs.allowsNotice("timer", EventCategory.SYSTEM)) return Result.success()
@@ -287,7 +288,7 @@ class LocalEventWorker(context: Context, parameters: WorkerParameters) : Corouti
                 .firstOrNull { it.id == id && it.kind == kind && it.at.toEpochMilli() == at } ?: return Result.success()
             if (System.currentTimeMillis() - at <= 5 * 60_000L)
                 Notifications.notice(applicationContext, "$kind-$id".hashCode(), notice.title,
-                    if (state.prefs.hideEventDetails || state.prefs.biometric) "Открой приложение" else notice.detail, "schedule", silent)
+                    if (state.prefs.redact(EventCategory.SCHEDULE)) "Открой приложение" else notice.detail, "schedule", silent)
 
         }
         return Result.success()
@@ -305,7 +306,7 @@ object NetworkStatus {
 class AcademicNoticeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val state = applicationContext.dnevnik.state.first { it.ready }
-        if (state.account?.cacheKey != inputData.getString("owner") || !state.prefs.notifications || state.prefs.quiet) return Result.success()
+        if (state.account?.cacheKey != inputData.getString("owner") || !state.prefs.notifications || state.prefs.quiet || !state.prefs.allowsDay(Instant.now(), state.zoneId())) return Result.success()
         val ids = inputData.getStringArray("ids").orEmpty().toSet()
         val events = state.data.events.filter { it.id in ids && !it.archived && !it.read && state.prefs.allowsNotice(it) }
         if (NotificationEngine.quietEnd(Instant.now(), state.zoneId(), state.prefs.quietStart, state.prefs.quietEnd) == null) {

@@ -173,6 +173,12 @@ val noticeTypes = listOf(
     NoticeType("file-error", "Ошибка загрузки файла", EventCategory.SYSTEM),
     NoticeType("timer", "Таймер задания", EventCategory.SYSTEM),
 )
+fun Preferences.allowsDay(date: java.time.Instant, zone: java.time.ZoneId) = date.atZone(zone).dayOfWeek.value in notificationDays
+fun Preferences.redact(category: EventCategory) = biometric || hideEventDetails || when (category) {
+    EventCategory.GRADES -> hideGradeDetails
+    EventCategory.HOMEWORK -> hideHomeworkDetails
+    else -> hidePersonalDetails
+}
 fun Preferences.allowsNotice(id: String, category: EventCategory) = category in enabledEvents && id !in disabledNoticeTypes
 fun Preferences.allowsNotice(event: AcademicEvent): Boolean {
     if (event.category !in enabledEvents) return false

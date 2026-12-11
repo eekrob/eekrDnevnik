@@ -76,6 +76,19 @@ final class AcademicCoreTests: XCTestCase {
         prefs.enabledEvents = [.grades]
         XCTAssertFalse(prefs.allowsNotice("start", category: .schedule))
     }
+    func testNoticePrivacyAndWeekdays() throws {
+        let clock = StudyClock(zone: TimeZone(identifier: "Asia/Omsk")!)
+        let monday = try XCTUnwrap(clock.at("2026-09-07", "08:00"))
+        let sunday = try XCTUnwrap(clock.at("2026-09-06", "08:00"))
+        var prefs = Preferences()
+        prefs.notificationDays = [1,2,3,4,5]
+        prefs.hideEventDetails = false; prefs.hideHomeworkDetails = false; prefs.hideGradeDetails = true
+        XCTAssertTrue(prefs.allowsDay(monday, clock: clock))
+        XCTAssertFalse(prefs.allowsDay(sunday, clock: clock))
+        XCTAssertTrue(prefs.redact(.grades)); XCTAssertFalse(prefs.redact(.homework))
+        prefs.biometric = true
+        XCTAssertTrue(prefs.redact(.homework))
+    }
     func testDayBoundaryAndDeadlineBaseline() throws {
         let clock = StudyClock(zone: TimeZone(identifier: "Asia/Omsk")!)
         let first = Lesson(id: "1", date: "2026-09-07", number: 1, name: "A", start: "08:30", end: "10:00")

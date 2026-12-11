@@ -134,7 +134,11 @@ import kotlin.math.ceil
     val journalMode: String = "Таблица", val carouselSize: String = "Стандартный",
     val showGradeWork: Boolean = true, val showGradeAverage: Boolean = true, val showGradeAttendance: Boolean = true,
     val showGradeRank: Boolean = false, val carouselDateGroups: Boolean = false, val carouselHaptics: Boolean = true,
-    val glassControls: Boolean = false, val glassDialogs: Boolean = false
+    val glassControls: Boolean = false, val glassDialogs: Boolean = false,
+    val eventPreviewLimit: Int = 3, val eventPreviewCategories: List<EventCategory> = EventCategory.entries,
+    val eventPreviewUnreadOnly: Boolean = false, val eventGroupMode: String = "date", val eventOldestFirst: Boolean = false,
+    val notificationDays: List<Int> = (1..7).toList(), val hideGradeDetails: Boolean = true, val hideHomeworkDetails: Boolean = true,
+    val hidePersonalDetails: Boolean = true, val noticeSound: Boolean = true
 ) {
     fun zoneId(schoolOffsetSeconds: Int? = null): ZoneId =
         zone.takeIf(String::isNotBlank)?.let { runCatching { ZoneId.of(it) }.getOrNull() }

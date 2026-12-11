@@ -130,7 +130,9 @@ struct EventPreview: View {
     var body: some View {
         EekrCard {
             Text("События").font(EekrType.brand(14))
-            let rows = (store.data.events ?? []).filter { !$0.archived }.prefix(3)
+            let selected = store.prefs.eventPreviewCategories ?? EventCategory.allCases
+            let rows = (store.data.events ?? []).filter { !$0.archived && (store.prefs.eventPreviewUnreadOnly != true || !$0.read) && selected.contains($0.category) }
+                .prefix(max(1,min(20,store.prefs.eventPreviewLimit ?? 3)))
             if rows.isEmpty { EekrCaption("Новые события появятся после синхронизации") }
             ForEach(Array(rows)) { event in
                 Text(event.title)
@@ -160,7 +162,11 @@ struct EventsScreen: View {
             (filter != "Закреплённые" || event.pinned) &&
             (filter != "Избранное" || event.favorite == true) && (filter != "Важные" || event.important) &&
             (query.isEmpty || (event.title + " " + event.detail).localizedCaseInsensitiveContains(query))
-        }.sorted { $0.pinned != $1.pinned ? $0.pinned : $0.detected > $1.detected }
+        }.sorted { first, second in
+            if first.pinned != second.pinned { return first.pinned }
+            if store.prefs.eventGroupMode == "category", first.category != second.category { return first.category.label < second.category.label }
+            return store.prefs.eventOldestFirst == true ? first.detected < second.detected : first.detected > second.detected
+        }
     }
     private func grade(for event: AcademicEvent) -> Grade? {
         guard event.category == .grades else { return nil }
@@ -169,6 +175,7 @@ struct EventsScreen: View {
     }
     private func group(_ event: AcademicEvent) -> String {
         if event.pinned { return "Закреплённые" }
+        if store.prefs.eventGroupMode == "category" { return event.category.label }
         let clock = store.clock
         let day = clock.day(Date(timeIntervalSince1970: Double(event.detected) / 1000))
         let today = clock.day(Date())
@@ -201,7 +208,7 @@ struct EventsScreen: View {
                 }.buttonStyle(EekrButtonStyle())
                 if visible.isEmpty { EekrEmpty(title: "Событий нет") }
                 ForEach(visible) { event in
-                    if visible.first(where: { group($0) == group(event) })?.id == event.id {
+                    if store.prefs.eventGroupMode != "none", visible.first(where: { group($0) == group(event) })?.id == event.id {
                         EekrCaption(group(event))
                     }
                     EekrCard {
@@ -297,7 +304,10 @@ struct SyncSettings: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(section.label)
                         EekrCaption(state.status.map { $0 == 206 ? "Частично" : (200...299).contains($0) ? "Получено" : "Ошибка · HTTP \($0)" } ?? "Нет попыток")
+                        if state.attempted > 0 { EekrCaption("Попытка · " + Date(timeIntervalSince1970: Double(state.attempted) / 1000).formatted(.dateTime.day().month().hour().minute())) }
                         if state.succeeded > 0 { EekrCaption("Успех · " + Date(timeIntervalSince1970: Double(state.succeeded) / 1000).formatted(.dateTime.day().month().hour().minute())) }
+                        else { EekrCaption("Подтверждённого кэша нет") }
+                        if state.available == false { EekrCaption("Недоступно текущему аккаунту") }
                     }
                     Spacer()
                     Button { Task { message = ""; do { try await store.refreshSection(section) } catch { message = error.localizedDescription } } } label: {
@@ -314,7 +324,14 @@ struct AcademicSettings: View {
     @ObservedObject var store: DnevnikStore
     @State private var colorValue = ""
     @State private var selectedColor = "5"
+    @State private var showEvents = false
+    @State private var customLead = ""
     var body: some View {
+        gradeSettings
+        eventSettings
+        notificationSettings
+    }
+    private var gradeSettings: some View {
         EekrCard {
             Text("Успеваемость").font(EekrType.brand(14))
             EekrMenu("Карточек на главной", value: "\(store.prefs.carouselLimit ?? 12)") {
@@ -354,11 +371,41 @@ struct AcademicSettings: View {
             }.buttonStyle(EekrButtonStyle()).disabled(colorValue.count != 6 || UInt32(colorValue, radix: 16) == nil)
             Button("Сбросить цвета") { store.configure { $0.gradeColors = nil } }.buttonStyle(EekrButtonStyle())
         }
+    }
+    private var eventSettings: some View {
         EekrCard {
-            Text("События и приватность").font(EekrType.brand(14))
+            Text("События").font(EekrType.brand(14))
+            Toggle("Блок событий на главной", isOn: Binding(get: { store.prefs.dashboard.contains("events") }, set: { value in
+                store.configure { p in if value && !p.dashboard.contains("events") { p.dashboard.append("events") }; if !value { p.dashboard.removeAll { $0 == "events" } } }
+            }))
+            EekrMenu("Событий на главной", value: String(store.prefs.eventPreviewLimit ?? 3)) {
+                ForEach([1,3,5,10,20], id: \.self) { value in Button(String(value)) { store.configure { $0.eventPreviewLimit = value } } }
+            }
+            Toggle("Главная · только непрочитанные", isOn: Binding(get: { store.prefs.eventPreviewUnreadOnly == true }, set: { v in store.configure { $0.eventPreviewUnreadOnly = v } }))
+            DisclosureGroup("Категории на главной") {
+                ForEach(EventCategory.allCases, id: \.self) { category in
+                    Toggle(category.label, isOn: Binding(get: { (store.prefs.eventPreviewCategories ?? EventCategory.allCases).contains(category) }, set: { enabled in
+                        store.configure { p in var values = p.eventPreviewCategories ?? EventCategory.allCases; values.removeAll { $0 == category }; if enabled { values.append(category) }; p.eventPreviewCategories = values }
+                    }))
+                }
+            }
+            let groups = ["date": "По дням", "category": "По категориям", "none": "Без группировки"]
+            EekrMenu("Группировка", value: groups[store.prefs.eventGroupMode ?? "date"]) {
+                ForEach(["date","category","none"], id: \.self) { value in Button(groups[value]!) { store.configure { $0.eventGroupMode = value } } }
+            }
+            Toggle("Сначала старые события", isOn: Binding(get: { store.prefs.eventOldestFirst == true }, set: { v in store.configure { $0.eventOldestFirst = v } }))
             EekrMenu("Хранить историю", value: "\(store.prefs.historyDays ?? 90) дней") {
                 ForEach([7, 30, 90, 180, 365], id: \.self) { days in Button("\(days) дней") { store.configure { $0.historyDays = days } } }
             }
+            Button("Управление историей и архивом") { showEvents = true }.buttonStyle(EekrButtonStyle())
+            Button("Сбросить параметры событий") {
+                store.configure { p in p.eventPreviewLimit = nil; p.eventPreviewCategories = nil; p.eventPreviewUnreadOnly = nil; p.eventGroupMode = nil; p.eventOldestFirst = nil; p.historyDays = nil }
+            }.buttonStyle(EekrButtonStyle())
+        }.sheet(isPresented: $showEvents) { EventsScreen(store: store) }
+    }
+    private var notificationSettings: some View {
+        EekrCard {
+            Text("Уведомления · категории и доставка").font(EekrType.brand(14))
             EekrMenu("Профиль уведомлений", value: "Выбрать") {
                 Button("Все") { store.configure { $0.enabledEvents = EventCategory.allCases; $0.disabledNoticeTypes = []; $0.quiet = false } }
                 Button("Только расписание") { store.configure { $0.enabledEvents = [.schedule]; $0.disabledNoticeTypes = []; $0.quiet = false } }
@@ -385,6 +432,18 @@ struct AcademicSettings: View {
             EekrMenu("Задания · напоминать до конца дня", value: "\(store.prefs.homeworkLead ?? 60) мин") {
                 ForEach([15, 30, 60, 180, 1440], id: \.self) { value in Button("\(value) мин") { store.configure { $0.homeworkLead = value } } }
             }
+            EekrField(label: "Свой интервал задания (1–1440 мин)", value: $customLead).keyboardType(.numberPad)
+            Button("Применить интервал") {
+                if let value = Int(customLead), (1...1440).contains(value) { store.configure { $0.homeworkLead = value } }
+            }.buttonStyle(EekrButtonStyle()).disabled(!(Int(customLead).map { (1...1440).contains($0) } ?? false))
+            DisclosureGroup("Дни доставки уведомлений") {
+                ForEach(1...7, id: \.self) { day in
+                    Toggle(["Пн","Вт","Ср","Чт","Пт","Сб","Вс"][day-1], isOn: Binding(get: { (store.prefs.notificationDays ?? Array(1...7)).contains(day) }, set: { value in
+                        store.configure { p in var days = p.notificationDays ?? Array(1...7); days.removeAll { $0 == day }; if value { days.append(day) }; p.notificationDays = days }
+                    }))
+                }
+            }
+            Toggle("Звук уведомлений", isOn: Binding(get: { store.prefs.noticeSound != false }, set: { v in store.configure { $0.noticeSound = v } }))
             Toggle("Объединять новые оценки", isOn: Binding(get: { store.prefs.groupGradeNotifications == true }, set: { v in store.configure { $0.groupGradeNotifications = v } }))
             ForEach(EventCategory.allCases, id: \.self) { category in
                 Toggle("Уведомлять · " + category.label, isOn: Binding(get: { (store.prefs.enabledEvents ?? EventCategory.allCases).contains(category) }, set: { enabled in
@@ -412,6 +471,9 @@ struct AcademicSettings: View {
                 }
             }
             Toggle("Скрывать детали уведомлений", isOn: Binding(get: { store.prefs.hideEventDetails != false }, set: { value in store.configure { $0.hideEventDetails = value } }))
+            Toggle("Скрывать оценки", isOn: Binding(get: { store.prefs.hideGradeDetails != false }, set: { v in store.configure { $0.hideGradeDetails = v } }))
+            Toggle("Скрывать задания", isOn: Binding(get: { store.prefs.hideHomeworkDetails != false }, set: { v in store.configure { $0.hideHomeworkDetails = v } }))
+            Toggle("Скрывать другие личные данные", isOn: Binding(get: { store.prefs.hidePersonalDetails != false }, set: { v in store.configure { $0.hidePersonalDetails = v } }))
             Button("Тестовое уведомление") { Task { await StudyNotifications.test() } }.buttonStyle(EekrButtonStyle())
             Button("Системные настройки уведомлений") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }.buttonStyle(EekrButtonStyle())
         }

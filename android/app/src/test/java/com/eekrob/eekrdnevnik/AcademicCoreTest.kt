@@ -68,6 +68,14 @@ class AcademicCoreTest {
         assertTrue(prefs.allowsNotice("room", EventCategory.SCHEDULE))
         assertFalse(prefs.copy(enabledEvents = listOf(EventCategory.GRADES)).allowsNotice("start", EventCategory.SCHEDULE))
     }
+    @Test fun noticePrivacyAndWeekdays() {
+        val zone = ZoneId.of("Asia/Omsk")
+        val prefs = Preferences(notificationDays = (1..5).toList(), hideEventDetails = false, hideHomeworkDetails = false)
+        assertTrue(prefs.allowsDay(LocalDateTime.parse("2026-09-07T08:00").atZone(zone).toInstant(),zone))
+        assertFalse(prefs.allowsDay(LocalDateTime.parse("2026-09-06T08:00").atZone(zone).toInstant(),zone))
+        assertTrue(prefs.redact(EventCategory.GRADES)); assertFalse(prefs.redact(EventCategory.HOMEWORK))
+        assertTrue(prefs.copy(biometric = true).redact(EventCategory.HOMEWORK))
+    }
     @Test fun resumeRangeMustMatchExpectedObject() {
         assertEquals(DownloadRange(200,999,1000), parseDownloadRange("bytes 200-999/1000",200,1000))
         assertNull(parseDownloadRange("bytes 201-999/1000",200,1000))

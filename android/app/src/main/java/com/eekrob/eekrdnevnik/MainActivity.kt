@@ -637,7 +637,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
             item { GlassSettings(prefs, ::change) }
-            item { AcademicSettings(prefs, ::change) { enableNotifications(); Notifications.notice(this@MainActivity, 991, "eekrDnevnik", "Проверка уведомлений", "settings") } }
+            item { AcademicSettings(prefs, ::change, { route.value = "events" }) { enableNotifications(); Notifications.notice(this@MainActivity, 991, "eekrDnevnik", "Проверка уведомлений", "settings") } }
             item { SyncSettings(state, ::change) }
             item {
                 EekrCard {

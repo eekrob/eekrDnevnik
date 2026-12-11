@@ -108,7 +108,7 @@ fun GradeDetailsDialog(state: AppState, grade: Grade, close: () -> Unit) {
 fun EventPreview(state: AppState, open: () -> Unit) {
     EekrCard {
         Text("События", style = MaterialTheme.typography.titleMedium)
-        val events = state.data.events.filterNot(AcademicEvent::archived).take(3)
+        val events = state.data.events.filter { !it.archived && (!state.prefs.eventPreviewUnreadOnly || !it.read) && it.category in state.prefs.eventPreviewCategories }.take(state.prefs.eventPreviewLimit.coerceIn(1,20))
         if (events.isEmpty()) Caption("События появятся после синхронизации")
         events.forEach { Text(it.title); Caption(it.detail) }
         EekrButton("Все события", action = open)
@@ -136,9 +136,12 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
             (filter != "Непрочитанные" || !event.read) && (filter != "Закреплённые" || event.pinned) &&
             (filter != "Избранное" || event.favorite) && (filter != "Важные" || event.important) &&
             (query.isBlank() || (event.title + " " + event.detail).contains(query, true))
-    }.sortedWith(compareByDescending<AcademicEvent> { it.pinned }.thenByDescending { it.detected })
+    }.sortedWith(compareByDescending<AcademicEvent> { it.pinned }
+        .thenBy { if (state.prefs.eventGroupMode == "category") it.category.label else "" }
+        .thenBy { if (state.prefs.eventOldestFirst) it.detected else -it.detected })
     fun group(event: AcademicEvent): String {
         if (event.pinned) return "Закреплённые"
+        if (state.prefs.eventGroupMode == "category") return event.category.label
         val today = java.time.LocalDate.now(state.zoneId())
         val day = Instant.ofEpochMilli(event.detected).atZone(state.zoneId()).toLocalDate()
         return when { day == today -> "Сегодня"; day == today.minusDays(1) -> "Вчера"; day >= monday(today) -> "На этой неделе"; else -> "Ранее · $day" }
@@ -154,7 +157,7 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
         }
         if (rows.isEmpty()) item { EekrEmpty("Событий нет") }
         items(rows, key = AcademicEvent::id) { event ->
-            if (rows.firstOrNull { group(it) == group(event) }?.id == event.id) Caption(group(event), Eekr.current.accent)
+            if (state.prefs.eventGroupMode != "none" && rows.firstOrNull { group(it) == group(event) }?.id == event.id) Caption(group(event), Eekr.current.accent)
             EekrCard {
                 Column(Modifier.fillMaxWidth().clickable { change(event.id) { it.copy(read = true) }; sourceExpanded = false; selected = event }) {
                     Caption(event.category.label + if (event.read) "" else " · Новое")
@@ -232,7 +235,10 @@ fun SyncSettings(state: AppState, change: ((Preferences) -> Preferences) -> Unit
                 Column(Modifier.weight(1f)) {
                     Text(section.label)
                     Caption(when (val status = info.status) { null -> "Нет попыток"; 206 -> "Частично"; in 200..299 -> "Получено"; else -> "Ошибка · HTTP $status" })
+                    if (info.attempted > 0) Caption("Попытка · " + Instant.ofEpochMilli(info.attempted).atZone(state.zoneId()).format(DateTimeFormatter.ofPattern("dd.MM · HH:mm")))
                     if (info.succeeded > 0) Caption("Успех · " + Instant.ofEpochMilli(info.succeeded).atZone(state.zoneId()).format(DateTimeFormatter.ofPattern("dd.MM · HH:mm")))
+                    else Caption("Подтверждённого кэша нет")
+                    if (info.available == false) Caption("Недоступно текущему аккаунту")
                 }
                 TextButton(enabled = !state.busy && state.account != null, onClick = {
                     scope.launch {
@@ -249,8 +255,9 @@ fun SyncSettings(state: AppState, change: ((Preferences) -> Preferences) -> Unit
 }
 
 @Composable
-fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) -> Unit, test: () -> Unit) {
+fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) -> Unit, openEvents: () -> Unit, test: () -> Unit) {
     var key by remember { mutableStateOf("5") }
+    var customLead by remember { mutableStateOf("") }
     var value by remember(key, prefs.gradeColors) { mutableStateOf(gradeColorHex(key, prefs.gradeColors)) }
     EekrCard {
         Text("Успеваемость", style = MaterialTheme.typography.titleMedium)
@@ -276,8 +283,24 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
         EekrButton("Сбросить цвета") { change { it.copy(gradeColors = emptyMap()) } }
     }
     EekrCard {
-        Text("События и приватность", style = MaterialTheme.typography.titleMedium)
-        EekrMenu("История · ${prefs.historyDays} дней", listOf(7, 30, 90, 180, 365), { "$it дней" }) { days -> change { it.copy(historyDays = days) } }
+        Text("События", style = MaterialTheme.typography.titleMedium)
+        EekrToggle("Блок событий на главной", "events" in prefs.dashboard) { enabled -> change { p -> p.copy(dashboard = if (enabled) (p.dashboard + "events").distinct() else p.dashboard - "events") } }
+        EekrMenu("Событий на главной · " + prefs.eventPreviewLimit, listOf(1,3,5,10,20), Int::toString) { value -> change { it.copy(eventPreviewLimit = value) } }
+        EekrToggle("Главная · только непрочитанные", prefs.eventPreviewUnreadOnly) { v -> change { it.copy(eventPreviewUnreadOnly = v) } }
+        var categoriesOpen by remember { mutableStateOf(false) }
+        EekrButton(if (categoriesOpen) "Скрыть категории главной" else "Категории главной") { categoriesOpen = !categoriesOpen }
+        if (categoriesOpen) EventCategory.entries.forEach { category ->
+            EekrToggle(category.label, category in prefs.eventPreviewCategories) { value -> change { p -> p.copy(eventPreviewCategories = if (value) (p.eventPreviewCategories + category).distinct() else p.eventPreviewCategories - category) } }
+        }
+        val groups = linkedMapOf("date" to "По дням", "category" to "По категориям", "none" to "Без группировки")
+        EekrMenu("Группировка · " + (groups[prefs.eventGroupMode] ?: "По дням"), groups.keys.toList(), { groups.getValue(it) }) { value -> change { it.copy(eventGroupMode = value) } }
+        EekrToggle("Сначала старые события", prefs.eventOldestFirst) { v -> change { it.copy(eventOldestFirst = v) } }
+        EekrMenu("История · ${prefs.historyDays} дней", listOf(7,30,90,180,365), { "$it дней" }) { value -> change { it.copy(historyDays = value) } }
+        EekrButton("Управление историей и архивом", action = openEvents)
+        EekrButton("Сбросить параметры событий") { change { it.copy(eventPreviewLimit = 3, eventPreviewCategories = EventCategory.entries, eventPreviewUnreadOnly = false, eventGroupMode = "date", eventOldestFirst = false, historyDays = 90) } }
+    }
+    EekrCard {
+        Text("Уведомления · категории и доставка", style = MaterialTheme.typography.titleMedium)
         EekrMenu("Профиль уведомлений", listOf("Все", "Только расписание", "Только успеваемость", "Только важное", "Тихий режим"), { it }) { profile ->
             change { p -> when (profile) {
                 "Все" -> p.copy(enabledEvents = EventCategory.entries, disabledNoticeTypes = emptyList(), quiet = false)
@@ -296,6 +319,16 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
         EekrToggle("Еженедельная сводка (воскресенье)", prefs.weeklySummary) { v -> change { it.copy(weeklySummary = v) } }
         EekrMenu("Время сводки · %02d:00".format(prefs.summaryHour), (0..23).toList(), { "%02d:00".format(it) }) { h -> change { it.copy(summaryHour = h) } }
         EekrMenu("Задания · за ${prefs.homeworkLead} мин до конца дня", listOf(15,30,60,180,1440), { "$it мин" }) { lead -> change { it.copy(homeworkLead = lead) } }
+        EekrField(customLead, { customLead = it.filter(Char::isDigit).take(4) }, "Свой интервал задания (1–1440 мин)")
+        EekrButton("Применить интервал", enabled = customLead.toIntOrNull()?.let { it in 1..1440 } == true) { customLead.toIntOrNull()?.let { value -> change { it.copy(homeworkLead = value) } } }
+        var daysOpen by remember { mutableStateOf(false) }
+        EekrButton("Дни доставки уведомлений") { daysOpen = !daysOpen }
+        if (daysOpen) (1..7).forEach { day ->
+            EekrToggle(listOf("Пн","Вт","Ср","Чт","Пт","Сб","Вс")[day-1], day in prefs.notificationDays) { value ->
+                change { p -> p.copy(notificationDays = if (value) (p.notificationDays + day).distinct() else p.notificationDays - day) }
+            }
+        }
+        EekrToggle("Звук и вибрация уведомлений", prefs.noticeSound) { v -> change { it.copy(noticeSound = v) } }
         EekrToggle("Объединять новые оценки", prefs.groupGradeNotifications) { v -> change { it.copy(groupGradeNotifications = v) } }
         EventCategory.entries.forEach { category ->
             EekrToggle("Уведомлять · ${category.label}", category in prefs.enabledEvents) { enabled ->
@@ -313,6 +346,9 @@ fun AcademicSettings(prefs: Preferences, change: ((Preferences) -> Preferences) 
             }
         }
         EekrToggle("Скрывать детали уведомлений", prefs.hideEventDetails) { value -> change { it.copy(hideEventDetails = value) } }
+        EekrToggle("Скрывать оценки", prefs.hideGradeDetails) { v -> change { it.copy(hideGradeDetails = v) } }
+        EekrToggle("Скрывать задания", prefs.hideHomeworkDetails) { v -> change { it.copy(hideHomeworkDetails = v) } }
+        EekrToggle("Скрывать другие личные данные", prefs.hidePersonalDetails) { v -> change { it.copy(hidePersonalDetails = v) } }
         EekrButton("Тестовое уведомление", action = test)
         val context = LocalContext.current
         Caption(if (Notifications.canPost(context) && androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) "Уведомления разрешены" else "Нет разрешения уведомлений")

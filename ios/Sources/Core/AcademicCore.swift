@@ -231,6 +231,18 @@ let noticeTypes: [NoticeType] = [
     NoticeType(id: "timer", label: "Таймер задания", category: .system),
 ]
 extension Preferences {
+    func allowsDay(_ date: Date, clock: StudyClock) -> Bool {
+        guard let weekday = clock.weekday(clock.day(date)) else { return false }
+        return (notificationDays ?? Array(1...7)).contains(weekday == 0 ? 7 : weekday)
+    }
+    func redact(_ category: EventCategory) -> Bool {
+        if biometric || hideEventDetails != false { return true }
+        switch category {
+        case .grades: return hideGradeDetails != false
+        case .homework: return hideHomeworkDetails != false
+        default: return hidePersonalDetails != false
+        }
+    }
     func allowsNotice(_ id: String, category: EventCategory) -> Bool {
         (enabledEvents ?? EventCategory.allCases).contains(category) && !(disabledNoticeTypes ?? []).contains(id)
     }
