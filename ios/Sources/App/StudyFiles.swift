@@ -81,6 +81,20 @@ enum StudyFiles {
         _ = try save(url, name: file.name, owner: owner)
     }
     static func remove(_ url: URL) throws { try FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    private static func resumePath(_ owner: String, _ attachment: Attachment) throws -> URL {
+        let directory = try folder(owner).appendingPathComponent(".downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        var root = try folder(owner)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try root.setResourceValues(values)
+        let stale = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for item in stale where (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).map({ Date().timeIntervalSince($0) > 604_800 }) == true {
+            try? FileManager.default.removeItem(at: item)
+        }
+        let key = SHA256.hash(data: Data(attachment.url.utf8)).map { String(format:"%02x",$0) }.joined()
+        return directory.appendingPathComponent(key)
+    }
     @MainActor static func download(_ attachment: Attachment, owner: String, progress: @escaping @Sendable (Double?) -> Void) async throws -> URL {
         guard attachment.downloadAvailable, let url = URL(string: attachment.url), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { throw StudyFileError.invalidLink }
         let config = URLSessionConfiguration.ephemeral
@@ -90,9 +104,30 @@ enum StudyFiles {
         config.timeoutIntervalForResource = 180
         let session = URLSession(configuration: config, delegate: StudyFileDelegate(progress: progress), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let (temporary, response) = try await session.download(from: url)
+        let path = try resumePath(owner, attachment)
+        let resume = (try? path.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 <= 2 * 1024 * 1024 ? try? Data(contentsOf: path) : nil }
+        let pair: (URL, URLResponse)
+        do {
+            if let resume {
+                do { pair = try await session.download(resumeFrom: resume) }
+                catch {
+                    try Task.checkCancellation()
+                    if (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] == nil {
+                        try? FileManager.default.removeItem(at: path)
+                        pair = try await session.download(from: url)
+                    } else { throw error }
+                }
+            } else { pair = try await session.download(from: url) }
+        } catch {
+            if !Task.isCancelled, let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data, data.count <= 2 * 1024 * 1024 {
+                try? data.write(to: path, options: [.atomic, .completeFileProtection])
+            } else { try? FileManager.default.removeItem(at: path) }
+            throw error
+        }
+        let (temporary, response) = pair
+        try? FileManager.default.removeItem(at: path)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw StudyFileError.unavailable }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 || (resume != nil && http.statusCode == 206) else { throw StudyFileError.unavailable }
         let file = try FileHandle(forReadingFrom: temporary)
         defer { try? file.close() }
         let prefix = try file.read(upToCount: 4096) ?? Data()

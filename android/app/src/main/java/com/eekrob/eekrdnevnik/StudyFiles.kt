@@ -35,7 +35,7 @@ object StudyFiles {
         return File(context.filesDir, "study-files/$key")
     }
     fun list(context: Context, owner: String): List<File> = folder(context, owner).listFiles().orEmpty()
-        .filter { it.isDirectory }.flatMap { it.listFiles().orEmpty().filter(File::isFile) }
+        .filter { it.isDirectory && !it.name.startsWith(".") }.flatMap { it.listFiles().orEmpty().filter(File::isFile) }
         .filterNot { it.name.startsWith(".") }.sortedBy { it.name.lowercase() }
 
     private suspend fun save(context: Context, owner: String, name: String, stream: InputStream, size: Long = -1, progress: (Float) -> Unit = {}): File {
@@ -115,45 +115,132 @@ object StudyFiles {
         bytes.inputStream().use { save(context, owner, file.name, it, bytes.size.toLong()) }
     }
 
+    @Serializable private data class ResumeRecord(val finalHash: String, val validator: String, val total: Long, val name: String, val contentType: String?)
+    private val resumeJson = Json { ignoreUnknownKeys = false }
+    private fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+
     suspend fun download(context: Context, owner: String, attachment: Attachment, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
         check(attachment.downloadAvailable) { "Открой файл в браузере" }
-        var url = URL(attachment.url)
-        repeat(6) {
-            check(url.protocol == "https" && url.host.isNotBlank() && url.userInfo == null) { "Некорректная ссылка" }
-            val connection = url.openConnection() as HttpsURLConnection
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-            connection.useCaches = false
-            try {
-                val status = connection.responseCode
-                if (status in 300..399) {
-                    val location = connection.getHeaderField("Location") ?: error("Файл недоступен")
-                    url = URL(url, location)
-                } else {
-                    if (status != 200) throw InvalidHomeworkDownload("Файл недоступен для скачивания")
-                    val contentType = connection.contentType?.substringBefore(';')?.trim()?.lowercase()
-                    check(connection.contentLengthLong <= LIMIT) { "Файл больше 100 МБ" }
-                    val name = homeworkDownloadName(attachment, connection.getHeaderField("Content-Disposition"),
-                        contentType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }, url.path)
-                    return@withContext PushbackInputStream(connection.inputStream, 4096).use { stream ->
-                        val buffer = ByteArray(4096)
-                        var count = 0
-                        while (count < buffer.size) {
-                            val read = stream.read(buffer, count, buffer.size - count)
-                            if (read <= 0) break
-                            count += read
-                        }
-                        if (!isHomeworkPayload(buffer.copyOf(count), attachment, contentType)) {
-                            throw InvalidHomeworkDownload("Сервер не вернул содержимое файла")
-                        }
-                        stream.unread(buffer, 0, count)
-                        save(context, owner, name, stream, connection.contentLengthLong, progress)
-                    }
-                }
-            } finally { connection.disconnect() }
+        val folder = folder(context, owner).resolve(".downloads").apply { mkdirs() }
+        folder.listFiles().orEmpty().filter { System.currentTimeMillis() - it.lastModified() > 604_800_000L }.forEach { it.delete() }
+        val key = digest(attachment.url)
+        val partial = folder.resolve("$key.part")
+        val manifest = folder.resolve("$key.json")
+        fun clear() { partial.delete(); manifest.delete() }
+        fun readRecord(): ResumeRecord? = runCatching {
+            if (!manifest.isFile || manifest.length() > 4096) null
+            else resumeJson.decodeFromString<ResumeRecord>(manifest.readText())
+        }.getOrNull()?.takeIf {
+            it.total in 1L..LIMIT && partial.length() in 1L until it.total && it.validator.isNotBlank()
         }
-        error("Слишком много перенаправлений")
+        var saved = readRecord()
+        if (saved == null) clear()
+        var url = URL(attachment.url)
+        try {
+            repeat(8) {
+                currentCoroutineContext().ensureActive()
+                check(url.protocol == "https" && url.host.isNotBlank() && url.userInfo == null) { "Некорректная ссылка" }
+                val hash = digest(url.toExternalForm())
+                val prior = saved?.takeIf { it.finalHash == hash }
+                val offset = if (prior != null) partial.length() else 0L
+                val connection = url.openConnection() as HttpsURLConnection
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 30_000
+                connection.useCaches = false
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                if (prior != null) {
+                    connection.setRequestProperty("Range", "bytes=$offset-")
+                    connection.setRequestProperty("If-Range", prior.validator)
+                }
+                try {
+                    val status = connection.responseCode
+                    if (status in 300..399) {
+                        val location = connection.getHeaderField("Location") ?: error("Файл недоступен")
+                        url = URL(url, location)
+                        return@repeat
+                    }
+                    val range = if (status == 206 && prior != null) parseDownloadRange(connection.getHeaderField("Content-Range"), offset, prior.total) else null
+                    if (status == 416 || (status == 206 && range == null)) {
+                        if (prior == null) throw InvalidHomeworkDownload("Сервер вернул некорректный диапазон")
+                        clear(); saved = null
+                        return@repeat
+                    }
+                    if (status !in listOf(200,206)) throw InvalidHomeworkDownload("Файл недоступен для скачивания")
+                    val contentType = connection.contentType?.substringBefore(';')?.trim()?.lowercase()
+                    val total = if (range != null) range.total else connection.contentLengthLong
+                    check(total <= LIMIT) { "Файл больше 100 МБ" }
+                    val name = if (range != null) prior!!.name else homeworkDownloadName(attachment, connection.getHeaderField("Content-Disposition"),
+                        contentType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }, url.path)
+                    val etag = connection.getHeaderField("ETag")?.takeIf { it.length <= 200 && it.startsWith('"') && it.endsWith('"') }
+                    val modified = connection.getHeaderField("Last-Modified")?.takeIf { it.length <= 100 && it.isNotBlank() }
+                    if (range != null) {
+                        val known = requireNotNull(prior)
+                        val returnedValidator = if (known.validator.startsWith('"')) etag else modified
+                        if (returnedValidator != null && returnedValidator != known.validator) {
+                            clear(); saved = null; return@repeat
+                        }
+                        if (connection.contentLengthLong > 0 && connection.contentLengthLong != range.end - range.start + 1) {
+                            clear(); saved = null; return@repeat
+                        }
+                    } else {
+                        clear(); saved = null
+                    }
+                    val validator = etag ?: modified
+                    PushbackInputStream(connection.inputStream, 4096).use { stream ->
+                        if (range == null) {
+                            val prefix = ByteArray(4096)
+                            var n = 0
+                            while (n < prefix.size) {
+                                val count = stream.read(prefix,n,prefix.size-n)
+                                if (count <= 0) break
+                                n += count
+                            }
+                            if (!isHomeworkPayload(prefix.copyOf(n), attachment, contentType)) throw InvalidHomeworkDownload("Сервер не вернул содержимое файла")
+                            stream.unread(prefix,0,n)
+                            if (total > 0 && validator != null && connection.getHeaderField("Accept-Ranges")?.equals("bytes", true) == true) {
+                                val record = ResumeRecord(hash, validator, total, name, contentType)
+                                manifest.writeText(resumeJson.encodeToString(record))
+                                saved = record
+                            }
+                        } else if (!partial.inputStream().use { input -> val prefix = ByteArray(4096); val count = input.read(prefix).coerceAtLeast(0); isHomeworkPayload(prefix.copyOf(count), attachment, prior!!.contentType) }) {
+                            clear(); saved = null
+                            throw InvalidHomeworkDownload("Недействительная сохранённая часть файла")
+                        }
+                        var written = if (range != null) offset else 0L
+                        java.io.FileOutputStream(partial, range != null).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var lastProgress = 0f
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = stream.read(buffer)
+                                if (n < 0) break
+                                written += n
+                                if (written > LIMIT || (total > 0 && written > total) || (range != null && written > range.end + 1)) {
+                                    saved = null
+                                    throw InvalidHomeworkDownload("Неверный размер файла")
+                                }
+                                output.write(buffer,0,n)
+                                if (total > 0) {
+                                    val fraction = (written.toFloat()/total).coerceIn(0f,1f)
+                                    if (fraction-lastProgress >= .02f) { lastProgress = fraction; progress(fraction) }
+                                }
+                            }
+                        }
+                        if (range != null && written != range.end + 1) throw java.io.IOException("Download incomplete")
+                        if (total > 0 && written != total) throw java.io.IOException("Download incomplete")
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val result = partial.inputStream().use { save(context, owner, name, it, partial.length()) }
+                    clear()
+                    return@withContext result
+                } finally { connection.disconnect() }
+            }
+            error("Слишком много перенаправлений")
+        } catch (e: Exception) {
+            if (e is CancellationException || saved == null || partial.length() !in 1L until (saved?.total ?: 0L)) clear()
+            throw e
+        }
     }
     suspend fun importFile(context: Context, owner: String, uri: Uri): File = withContext(Dispatchers.IO) {
         val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {

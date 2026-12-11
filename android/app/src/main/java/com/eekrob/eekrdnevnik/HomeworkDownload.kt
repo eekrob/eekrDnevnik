@@ -39,3 +39,14 @@ internal fun isHomeworkPayload(prefix: ByteArray, attachment: Attachment, conten
     val type = homeworkExtension(attachment.fileType) ?: homeworkExtension(name.substringAfterLast('.', ""))
     return text != name || type == "txt"
 }
+
+
+data class DownloadRange(val start: Long, val end: Long, val total: Long)
+fun parseDownloadRange(header: String?, expectedStart: Long, expectedTotal: Long): DownloadRange? {
+    val match = Regex("^bytes ([0-9]+)-([0-9]+)/([0-9]+)$").matchEntire(header?.trim().orEmpty()) ?: return null
+    val (start, end, total) = match.destructured
+    val a = start.toLongOrNull() ?: return null
+    val b = end.toLongOrNull() ?: return null
+    val c = total.toLongOrNull() ?: return null
+    return DownloadRange(a,b,c).takeIf { a == expectedStart && c == expectedTotal && a >= 0 && b >= a && b < c }
+}
