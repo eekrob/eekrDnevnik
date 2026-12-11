@@ -64,11 +64,23 @@ if ! find_control 'Календарь' >/dev/null; then
 fi
 adb shell input swipe 630 220 630 410 400
 adb exec-out screencap -p > out/android-screenshots/schedule-landscape.png
+adb shell settings put system user_rotation 0
+sleep 1
+adb shell am start -W -a android.intent.action.VIEW -d 'eekrdnevnik://open/grades' \
+    -n "$package/com.eekrob.eekrdnevnik.MainActivity"
+if ! point="$(find_control 'Журнал за весь период')"; then
+    adb shell input swipe 380 960 380 420 350
+    point="$(find_control 'Журнал за весь период')"
+fi
+read -r x y <<<"$point"
+adb shell input tap "$x" "$y"
+find_control 'Журнал оценок' >/dev/null
+adb exec-out screencap -p > out/android-screenshots/journal-portrait.png
 python3 - <<'PY'
 from pathlib import Path
 from struct import unpack
 
-for name, landscape in [("dashboard-portrait.png", False), ("schedule-landscape.png", True)]:
+for name, landscape in [("dashboard-portrait.png", False), ("schedule-landscape.png", True), ("journal-portrait.png", False)]:
     path = Path("out/android-screenshots") / name
     data = path.read_bytes()
     assert data.startswith(b"\x89PNG\r\n\x1a\n"), path

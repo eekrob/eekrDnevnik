@@ -102,7 +102,10 @@ fun JournalDialog(state: AppState, close: () -> Unit) {
     }
 
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.9f), shape = MaterialTheme.shapes.extraLarge) {
+        val glass = state.prefs.glassDialogs && LocalGlassLevel.current in listOf(GlassLevel.BLUR, GlassLevel.REFRACTION)
+        val shape = MaterialTheme.shapes.extraLarge
+        Surface(Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.9f).then(glassSurface(shape, glass)), shape = shape,
+            color = if (glass) Color.Transparent else Eekr.current.surface) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Журнал оценок", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
@@ -200,7 +203,7 @@ val journalModes = listOf("Таблица", "Компактная таблица
 @Composable private fun JournalSubjectDialog(state: AppState, row: JournalRow, official: Double?, attendance: List<AttendanceRecord>, close: () -> Unit, select: (Grade) -> Unit) {
     var replacing by remember(row.subject) { mutableStateOf<Grade?>(null) }
     var predicted by remember(row.subject) { mutableIntStateOf(5) }
-    AlertDialog(onDismissRequest = close, title = { Text(row.subject) }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text(row.subject) }, text = {
         LazyColumn(Modifier.heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item {
                 Caption(official?.let { "Официальный средний · " + formatAverage(it) } ?: average(row.marks)?.let { "Расчётный средний · " + formatAverage(it) } ?: "Средний недоступен")

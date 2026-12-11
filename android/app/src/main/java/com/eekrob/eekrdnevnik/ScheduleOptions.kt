@@ -26,7 +26,7 @@ fun ScheduleOptionsDialog(state: AppState, day: LocalDate, close: () -> Unit) {
     fun change(edit: (ScheduleAppearance) -> ScheduleAppearance) {
         scope.launch { store.editData { it.copy(scheduleAppearance = edit(it.scheduleAppearance)) } }
     }
-    AlertDialog(onDismissRequest = close, title = { Text("eekr Schedule") }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text("eekr Schedule") }, text = {
         LazyColumn(Modifier.heightIn(max = 510.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 EekrCard {

@@ -76,7 +76,7 @@ fun StudyWorkspaceDialog(state: AppState, close: () -> Unit) {
                 if (current.timerIsBreak) 0L else ((end - current.timerStarted) / 1000L).coerceAtLeast(0))
         }
     }
-    AlertDialog(onDismissRequest = close, title = { Text("eekr Study") }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text("eekr Study") }, text = {
         LazyColumn(Modifier.heightIn(max = 540.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { EekrMenu(section, sections, { it }) { section = it; reset() } }
             when (section) {

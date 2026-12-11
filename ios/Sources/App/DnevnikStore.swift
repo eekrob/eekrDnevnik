@@ -41,7 +41,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             setMode(defaults.string(forKey: "active.mode") ?? "none")
             #if DEBUG
             if demo {
-                if defaults.string(forKey: "preview.route") == "schedule" { route = "schedule" }
+                if let preview = defaults.string(forKey: "preview.route"), ["schedule","grades","journal"].contains(preview) { route = preview == "journal" ? "grades" : preview }
                 if let theme = defaults.string(forKey: "preview.theme"), EekrPalette.names.contains(theme) { prefs.theme = theme }
             }
             #endif

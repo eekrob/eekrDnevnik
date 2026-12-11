@@ -385,7 +385,7 @@ class StudyDownloads(private val context: Context) {
             finally { importing = false; files = StudyFiles.list(context, owner) }
         }
     }
-    AlertDialog(onDismissRequest = close, title = { Text("eekr Files") }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text("eekr Files") }, text = {
         LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 EekrField(query, { query = it }, "Поиск по названию")

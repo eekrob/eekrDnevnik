@@ -132,7 +132,8 @@ import kotlin.math.ceil
     val disabledNoticeTypes: List<String> = emptyList(), val dashboardDensity: String = "system",
     val journalMode: String = "Таблица", val carouselSize: String = "Стандартный",
     val showGradeWork: Boolean = true, val showGradeAverage: Boolean = true, val showGradeAttendance: Boolean = true,
-    val showGradeRank: Boolean = false, val carouselDateGroups: Boolean = false, val carouselHaptics: Boolean = true
+    val showGradeRank: Boolean = false, val carouselDateGroups: Boolean = false, val carouselHaptics: Boolean = true,
+    val glassControls: Boolean = false, val glassDialogs: Boolean = false
 ) {
     fun zoneId(schoolOffsetSeconds: Int? = null): ZoneId =
         zone.takeIf(String::isNotBlank)?.let { runCatching { ZoneId.of(it) }.getOrNull() }

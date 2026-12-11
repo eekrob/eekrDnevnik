@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
     val tasks = state.data.tasks.filter { matches(it.subject, it.text, it.date) }
     val marks = state.data.grades.filter { matches(it.subject, it.value, it.date) }
     val files = library.filter { matches(it.name) }
-    AlertDialog(onDismissRequest = close, title = { Text("Поиск") }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text("Поиск") }, text = {
         LazyColumn(Modifier.heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 EekrField(query, { query = it }, "Предмет, задание, оценка или файл")
@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.dp
 }
 
 @Composable fun WhatsNewDialog(close: () -> Unit) {
-    AlertDialog(onDismissRequest = close, title = { Text("Что нового") }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text("Что нового") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             EekrCard {
                 Text("eekr Design", style = MaterialTheme.typography.titleMedium)
@@ -82,13 +82,13 @@ import androidx.compose.ui.unit.dp
     val space = height - (if (tiny) 10 else 16) - (if (gradeSummary.isBlank()) 0 else 21)
     val plan = widgetListPlan(space, rows.size, header, if (tiny) 18 else 24, tiny)
     val capacity = plan.capacity
-    AlertDialog(onDismissRequest = close, title = { Text("Предпросмотр виджета") }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text("Предпросмотр виджета") }, text = {
         LazyColumn(Modifier.heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { EekrMenu(size, listOf("Маленький", "Средний", "Большой"), { it }) { size = it } }
             item { EekrMenu(widgetNames.getValue(mode), widgetNames.keys.toList(), { widgetNames.getValue(it) }) { mode = it } }
             val tones = widgetTones
             item { EekrMenu(tones.getValue(accent), tones.keys.toList(), { tones.getValue(it) }) { accent = it } }
-            item { Caption("Непрозрачность"); Slider(opacity, { opacity = it }, valueRange = .45f..1f) }
+            item { Caption("Непрозрачность"); EekrSlider(opacity, { opacity = it }, valueRange = .45f..1f) }
             item {
                 EekrTheme(state.prefs.copy(accent = accent.ifEmpty { state.prefs.accent }, opacity = opacity)) {
                     EekrCard(glass = true) {

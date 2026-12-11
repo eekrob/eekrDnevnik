@@ -50,7 +50,7 @@ fun VaultDialog(state: AppState, close: () -> Unit) {
         }
     }
     val valid = password.toByteArray().size in 12..1024
-    AlertDialog(onDismissRequest = close, title = { Text("eekr Vault") }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text("eekr Vault") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Caption("Конспекты, цели, карточки, напоминания и локальные задания. Без токенов, профиля и удалённого журнала.")
             Caption("AES-GCM · пароль копии. Существующие локальные записи при импорте сохраняются.")

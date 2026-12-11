@@ -150,7 +150,7 @@ import java.time.LocalDate
     }
     if (showStudy) StudyWorkspaceDialog(state) { showStudy = false }
     if (showFiles) StudyFilesDialog(owner, store.downloads) { showFiles = false }
-    if (add) AlertDialog(onDismissRequest = { add = false }, title = { Text("Новое задание") }, text = {
+    if (add) EekrAlertDialog(onDismissRequest = { add = false }, title = { Text("Новое задание") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             EekrField(name, { name = it }, "Предмет или название")
             EekrField(text, { text = it }, "Подробности", multiline = true)

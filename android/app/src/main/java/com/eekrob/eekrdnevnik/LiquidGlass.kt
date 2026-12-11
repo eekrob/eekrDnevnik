@@ -4,12 +4,14 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +21,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -87,9 +92,11 @@ fun GlassNavBar(prefs: Preferences, page: String, backdrop: Backdrop?, level: Gl
         val showLabels = fontScale <= 1.6f && width >= 45.dp
         val direction = LocalLayoutDirection.current
         val offset by animateDpAsState(targetValue = width * target,
-            animationSpec = if (prefs.glassMotion) spring(dampingRatio = .72f, stiffness = 420f) else snap(), label = "glass-tab")
+            animationSpec = if (prefs.motion && prefs.glassMotion) spring(dampingRatio = .72f, stiffness = 420f) else snap(), label = "glass-tab")
+        val stretch by animateFloatAsState(if (prefs.motion && prefs.glassMotion && kotlin.math.abs(offset.value - (width * target).value) > 3f) 1.12f else 1f,
+            animationSpec = if (prefs.motion && prefs.glassMotion) spring(dampingRatio = .7f, stiffness = 430f) else snap(), label = "glass-stretch")
         Box(Modifier.offset(x = if (direction == LayoutDirection.Ltr) offset else -offset)
-            .width(width).height(if (dense) 44.dp else 58.dp).background(p.accent.copy(alpha = .16f), RoundedCornerShape(24.dp)))
+            .width(width).height(if (dense) 44.dp else 58.dp).padding(horizontal = 4.dp).graphicsLayer { scaleX = stretch }.background(p.accent.copy(alpha = .16f), RoundedCornerShape(24.dp)))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             destinations.forEachIndexed { i, tab ->
                 val targetModifier = Modifier.weight(1f).heightIn(min = if (dense) 44.dp else 58.dp)
@@ -118,10 +125,10 @@ val LocalGlassPrefs = staticCompositionLocalOf { Preferences(glassEnabled = fals
 val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
 @Composable
-fun glassSurface(shape: Shape, active: Boolean): Modifier {
+fun glassSurface(shape: Shape, active: Boolean, source: Backdrop? = null): Modifier {
     val level = LocalGlassLevel.current
     val prefs = LocalGlassPrefs.current
-    val backdrop = LocalGlassBackdrop.current
+    val backdrop = source ?: LocalGlassBackdrop.current
     val palette = Eekr.current
     if (!active || backdrop == null || level !in listOf(GlassLevel.BLUR, GlassLevel.REFRACTION)) return Modifier
     return Modifier.drawBackdrop(backdrop = backdrop, shape = { shape }, effects = {
@@ -132,6 +139,52 @@ fun glassSurface(shape: Shape, active: Boolean): Modifier {
         onDrawSurface = { drawRect(lerp(palette.surface, palette.accent, prefs.glassTint.coerceIn(0f, .5f)).copy(alpha = prefs.glassOpacity.coerceIn(.35f, 1f))) })
 }
 
+@Composable
+fun EekrGlassSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val prefs = LocalGlassPrefs.current
+    val p = Eekr.current
+    val level = LocalGlassLevel.current
+    val enabled = prefs.glassControls && level in listOf(GlassLevel.BLUR, GlassLevel.REFRACTION)
+    if (!enabled) { Switch(checked, onCheckedChange); return }
+    val backdrop = rememberLayerBackdrop()
+    val haptic = LocalHapticFeedback.current
+    val offset by animateDpAsState(if (checked) 22.dp else 2.dp,
+        animationSpec = if (prefs.motion && prefs.glassMotion) spring(dampingRatio = .75f, stiffness = 450f) else snap(), label = "glass-switch")
+    Box(Modifier.width(58.dp).height(48.dp).toggleable(value = checked, role = Role.Switch, onValueChange = {
+        if (prefs.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onCheckedChange(it)
+    }), contentAlignment = Alignment.Center) {
+        val shape = RoundedCornerShape(18.dp)
+        Box(Modifier.width(52.dp).height(30.dp)) {
+            Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(Brush.horizontalGradient(
+                if (checked) listOf(p.accent.copy(alpha = .75f), p.accent) else listOf(p.border, p.raised)), shape).border(1.dp,p.border,shape))
+            Box(Modifier.offset(x = offset, y = 2.dp).size(26.dp)
+                .then(glassSurface(RoundedCornerShape(15.dp), true, backdrop))
+                .border(1.dp, p.text.copy(alpha = .38f), RoundedCornerShape(15.dp)))
+        }
+    }
+}
+@Composable
+fun EekrSlider(value: Float, onValueChange: (Float) -> Unit, valueRange: ClosedFloatingPointRange<Float>) {
+    val p = Eekr.current
+    val glass = LocalGlassPrefs.current.glassControls && LocalGlassLevel.current in listOf(GlassLevel.BLUR, GlassLevel.REFRACTION)
+    val effect = glassSurface(RoundedCornerShape(22.dp), glass)
+    Slider(value = value, onValueChange = onValueChange, valueRange = valueRange,
+        modifier = Modifier.then(effect).then(if (glass) Modifier.padding(horizontal = 8.dp) else Modifier),
+        colors = SliderDefaults.colors(thumbColor = p.accent, activeTrackColor = p.accent, inactiveTrackColor = p.border))
+}
+@Composable
+fun EekrAlertDialog(onDismissRequest: () -> Unit, confirmButton: @Composable () -> Unit,
+                    title: (@Composable () -> Unit)? = null,
+                    text: (@Composable () -> Unit)? = null,
+                    dismissButton: (@Composable () -> Unit)? = null) {
+    val p = Eekr.current
+    val glass = LocalGlassPrefs.current.glassDialogs && LocalGlassLevel.current in listOf(GlassLevel.BLUR, GlassLevel.REFRACTION)
+    val shape = RoundedCornerShape(26.dp)
+    AlertDialog(onDismissRequest = onDismissRequest, confirmButton = confirmButton, title = title, text = text, dismissButton = dismissButton,
+        shape = shape, modifier = if (glass) Modifier.then(glassSurface(shape, true)).border(1.dp,p.border,shape) else Modifier,
+        containerColor = if (glass) Color.Transparent else p.surface)
+}
 @Composable
 fun GlassSettings(prefs: Preferences, change: ((Preferences) -> Preferences) -> Unit) {
     val level = LocalGlassLevel.current
@@ -158,20 +211,22 @@ fun GlassSettings(prefs: Preferences, change: ((Preferences) -> Preferences) -> 
         val quality = mapOf("automatic" to "Автоматическое", "max" to "Максимальное", "balanced" to "Сбалансированное", "economy" to "Энергосберегающее", "off" to "Отключено")
         EekrMenu(quality[prefs.glassQuality] ?: quality.getValue("automatic"), quality.keys.toList(), { quality.getValue(it) }) { mode -> change { it.copy(glassQuality = mode) } }
         Caption("Размытие · ${prefs.glassBlur.toInt()}")
-        Slider(prefs.glassBlur.coerceIn(0f, 24f), { value -> change { it.copy(glassBlur = value) } }, valueRange = 0f..24f)
+        EekrSlider(prefs.glassBlur.coerceIn(0f, 24f), { value -> change { it.copy(glassBlur = value) } }, valueRange = 0f..24f)
         Caption("Преломление · ${prefs.glassRefraction.toInt()}")
-        Slider(prefs.glassRefraction.coerceIn(0f, 32f), { value -> change { it.copy(glassRefraction = value) } }, valueRange = 0f..32f)
+        EekrSlider(prefs.glassRefraction.coerceIn(0f, 32f), { value -> change { it.copy(glassRefraction = value) } }, valueRange = 0f..32f)
         Caption("Непрозрачность · ${(prefs.glassOpacity * 100).toInt()}%")
-        Slider(prefs.glassOpacity.coerceIn(.15f, 1f), { value -> change { it.copy(glassOpacity = value) } }, valueRange = .15f..1f)
+        EekrSlider(prefs.glassOpacity.coerceIn(.15f, 1f), { value -> change { it.copy(glassOpacity = value) } }, valueRange = .15f..1f)
         Caption("Скругление · ${prefs.glassRadius.toInt()}")
-        Slider(prefs.glassRadius.coerceIn(16f, 40f), { value -> change { it.copy(glassRadius = value) } }, valueRange = 16f..40f)
+        EekrSlider(prefs.glassRadius.coerceIn(16f, 40f), { value -> change { it.copy(glassRadius = value) } }, valueRange = 16f..40f)
         EekrToggle("Стеклянные карточки", prefs.glassCards) { v -> change { it.copy(glassCards = v) } }
         EekrToggle("Стеклянные основные кнопки", prefs.glassButtons) { v -> change { it.copy(glassButtons = v) } }
         EekrToggle("Стеклянная верхняя панель", prefs.glassHeader) { v -> change { it.copy(glassHeader = v) } }
+        EekrToggle("Стеклянные переключатели и ползунки", prefs.glassControls) { v -> change { it.copy(glassControls = v) } }
+        EekrToggle("Стеклянные диалоги", prefs.glassDialogs) { v -> change { it.copy(glassDialogs = v) } }
         Caption("Тонирование · ${(prefs.glassTint * 100).toInt()}%")
-        Slider(prefs.glassTint.coerceIn(0f, .5f), { v -> change { it.copy(glassTint = v) } }, valueRange = 0f..0.5f)
+        EekrSlider(prefs.glassTint.coerceIn(0f, .5f), { v -> change { it.copy(glassTint = v) } }, valueRange = 0f..0.5f)
         Caption("Интенсивность бликов · ${(prefs.glassHighlightStrength * 100).toInt()}%")
-        Slider(prefs.glassHighlightStrength.coerceIn(0f, 1f), { v -> change { it.copy(glassHighlightStrength = v) } }, valueRange = 0f..1f)
+        EekrSlider(prefs.glassHighlightStrength.coerceIn(0f, 1f), { v -> change { it.copy(glassHighlightStrength = v) } }, valueRange = 0f..1f)
         EekrToggle("Блики", prefs.glassHighlights) { value -> change { it.copy(glassHighlights = value) } }
         EekrToggle("Анимация индикатора", prefs.glassMotion) { value -> change { it.copy(glassMotion = value) } }
         val backdrop = rememberLayerBackdrop()
@@ -183,7 +238,7 @@ fun GlassSettings(prefs: Preferences, change: ((Preferences) -> Preferences) -> 
         }
         EekrButton("Сбросить Liquid Glass") {
             change { it.copy(glassEnabled = true, glassProfile = "Automatic", glassQuality = "automatic", glassBlur = 8f,
-                glassRefraction = 24f, glassOpacity = .5f, glassRadius = 30f, glassHighlights = true, glassMotion = true, glassNav = true, glassCards = true, glassButtons = false, glassHeader = false, glassHighlightStrength = .75f, glassTint = .12f) }
+                glassRefraction = 24f, glassOpacity = .5f, glassRadius = 30f, glassHighlights = true, glassMotion = true, glassNav = true, glassCards = true, glassButtons = false, glassHeader = false, glassHighlightStrength = .75f, glassTint = .12f, glassControls = false, glassDialogs = false) }
         }
     }
 }

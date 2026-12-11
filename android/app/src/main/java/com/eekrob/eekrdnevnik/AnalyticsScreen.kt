@@ -39,7 +39,7 @@ fun AnalyticsDialog(state: AppState, close: () -> Unit) {
     LaunchedEffect(key) {
         if (key != null && periods.isEmpty()) load { store.loadPeriods() }
     }
-    AlertDialog(onDismissRequest = close, title = { Text("eekr Analytics") }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text("eekr Analytics") }, text = {
         LazyColumn(Modifier.heightIn(max = 540.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 if (key == null) Caption("Подключи аккаунт Дневник.ру для загрузки учебных периодов")

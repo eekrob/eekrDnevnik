@@ -84,7 +84,7 @@ fun GradeCarousel(state: AppState) {
 
 @Composable
 fun GradeDetailsDialog(state: AppState, grade: Grade, close: () -> Unit) {
-    AlertDialog(onDismissRequest = close, title = { Text(grade.subject) },
+    EekrAlertDialog(onDismissRequest = close, title = { Text(grade.subject) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(grade.value, color = gradeColor(grade, state.prefs), fontFamily = EekrBrand.current, fontSize = 36.sp)
@@ -172,10 +172,10 @@ fun EventCenter(state: AppState, initialEvent: String? = null, navigate: (String
         }
         item { EekrButton("Очистить историю") { clear = true } }
     }
-    if (clear) AlertDialog(onDismissRequest = { clear = false }, title = { Text("Очистить историю этого аккаунта и группы?") },
+    if (clear) EekrAlertDialog(onDismissRequest = { clear = false }, title = { Text("Очистить историю этого аккаунта и группы?") },
         confirmButton = { TextButton({ scope.launch { context.dnevnik.editData(owner) { it.copy(events = emptyList()) } }; clear = false }) { Text("Очистить") } },
         dismissButton = { TextButton({ clear = false }) { Text("Отмена") } })
-    selected?.let { event -> AlertDialog(onDismissRequest = { selected = null }, title = { Text(event.title) },
+    selected?.let { event -> EekrAlertDialog(onDismissRequest = { selected = null }, title = { Text(event.title) },
         text = {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(event.detail)

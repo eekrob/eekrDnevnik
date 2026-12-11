@@ -73,6 +73,9 @@ struct GradesScreen: View {
         }
         .sheet(isPresented: $showAnalytics) { AnalyticsScreen(store: store) }
         .sheet(isPresented: $showJournal) { JournalScreen(store: store) }
+        #if DEBUG
+        .onAppear { if store.demo && UserDefaults.standard.string(forKey: "preview.route") == "journal" { showJournal = true } }
+        #endif
     }
     private struct Distribution: Identifiable {
         let value: Int

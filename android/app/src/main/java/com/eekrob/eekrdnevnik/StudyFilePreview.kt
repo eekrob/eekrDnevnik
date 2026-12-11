@@ -60,7 +60,7 @@ fun StudyFilePreview(file: File, close: () -> Unit) {
         value = null
         value = withContext(Dispatchers.IO) { runCatching { loadPage(file, page) }.getOrElse { PreviewPage(null) } }
     }
-    AlertDialog(onDismissRequest = close, title = { Text(file.name, maxLines = 2) }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text(file.name, maxLines = 2) }, text = {
         Column(Modifier.heightIn(max = 530.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val shown = result

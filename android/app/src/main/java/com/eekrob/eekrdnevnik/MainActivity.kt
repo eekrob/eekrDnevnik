@@ -471,7 +471,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
             var note by remember(lesson.id) { mutableStateOf(state.data.notes[lesson.id].orEmpty()) }
-            AlertDialog(onDismissRequest = { selected = null }, title = { Text(lesson.name) }, text = {
+            EekrAlertDialog(onDismissRequest = { selected = null }, title = { Text(lesson.name) }, text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${lesson.date} · №${lesson.number} · ${lesson.details}")
                     topic?.let { Caption("Тема занятия"); Text(it) }
@@ -515,7 +515,7 @@ class MainActivity : FragmentActivity() {
         var room by remember { mutableStateOf(original?.room.orEmpty()) }
         val valid = name.isNotBlank() && (number.toIntOrNull() ?: 0) > 0 &&
             runCatching { java.time.LocalTime.parse(start) < java.time.LocalTime.parse(finish) }.getOrDefault(false)
-        AlertDialog(onDismissRequest = close, title = { Text("Занятие · $date") }, text = {
+        EekrAlertDialog(onDismissRequest = close, title = { Text("Занятие · $date") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 EekrField(name, { name = it }, "Предмет")
                 EekrField(number, { number = it }, "Номер")
@@ -614,7 +614,7 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                     Caption("Непрозрачность панелей · " + (prefs.opacity * 100).toInt() + "%")
-                    Slider(prefs.opacity, { opacity -> change { it.copy(opacity = opacity) } }, valueRange = .45f..1f)
+                    EekrSlider(prefs.opacity, { opacity -> change { it.copy(opacity = opacity) } }, valueRange = .45f..1f)
                     EekrToggle("Компактный интерфейс", prefs.compact) { value -> change { it.copy(compact = value) } }
                     EekrToggle("Тактильный отклик", prefs.haptics) { value -> change { it.copy(haptics = value) } }
                     EekrToggle("Называть занятия парами", prefs.pairs) { value -> change { it.copy(pairs = value) } }
@@ -688,13 +688,13 @@ class MainActivity : FragmentActivity() {
         if (updates) ReleaseDialog { updates = false }
         if (whatsNew) WhatsNewDialog { whatsNew = false }
         if (widgetPreview) WidgetPreviewDialog(state) { widgetPreview = false }
-        if (signOut) AlertDialog(onDismissRequest = { signOut = false }, title = { Text("Удалить аккаунт с устройства?") },
+        if (signOut) EekrAlertDialog(onDismissRequest = { signOut = false }, title = { Text("Удалить аккаунт с устройства?") },
             text = { Text("Токен, кэш, история и локальные заметки этого аккаунта будут удалены.") },
             confirmButton = { TextButton({
                 signOut = false
                 state.account?.let { a -> lifecycleScope.launch { dnevnik.signOut(a.id) } }
             }) { Text("Удалить") } }, dismissButton = { TextButton({ signOut = false }) { Text("Закрыть") } })
-        if (import) AlertDialog(onDismissRequest = { import = false }, title = { Text("Импорт настроек") },
+        if (import) EekrAlertDialog(onDismissRequest = { import = false }, title = { Text("Импорт настроек") },
             text = { EekrField(input, { input = it }, "JSON настроек", multiline = true) },
             confirmButton = { TextButton({ lifecycleScope.launch {
                 if (dnevnik.importPreferences(input)) { import = false; input = ""; error = "" }

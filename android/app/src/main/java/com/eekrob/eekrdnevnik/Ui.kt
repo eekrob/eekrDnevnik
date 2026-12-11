@@ -151,7 +151,7 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 @Composable fun EekrToggle(title: String, enabled: Boolean, action: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f))
-        Switch(enabled, action)
+        EekrGlassSwitch(enabled, action)
     }
 }
 
@@ -159,15 +159,19 @@ val EekrMono = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
     var open by remember { mutableStateOf(false) }
     Box {
         val p = Eekr.current
+        val glass = LocalGlassPrefs.current.glassControls && LocalGlassLevel.current in listOf(GlassLevel.BLUR, GlassLevel.REFRACTION)
+        val shape = RoundedCornerShape((p.control + 4).dp)
+        val effect = glassSurface(shape, glass)
         OutlinedButton(onClick = { open = true }, enabled = choices.isNotEmpty(),
-            shape = RoundedCornerShape((p.control + 4).dp), border = BorderStroke(1.dp, p.border),
-            colors = ButtonDefaults.outlinedButtonColors(containerColor = p.raised, contentColor = p.text),
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+            shape = shape, border = BorderStroke(1.dp, p.border),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = if (glass) Color.Transparent else p.raised, contentColor = p.text),
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp).then(effect)) {
             Text(title, Modifier.weight(1f, fill = false))
             Spacer(Modifier.width(6.dp))
             Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Раскрыть", tint = p.accent, modifier = Modifier.size(18.dp))
         }
-        DropdownMenu(open, { open = false }) {
+        DropdownMenu(open, { open = false }, modifier = if (glass) Modifier.then(glassSurface(shape, true)) else Modifier,
+            shape = shape, containerColor = if (glass) Color.Transparent else p.surface) {
             choices.forEach { value -> DropdownMenuItem(text = { Text(text(value)) }, onClick = { open = false; change(value) }) }
         }
     }

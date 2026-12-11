@@ -73,7 +73,7 @@ private suspend fun recentVersion(): Pair<Int, VersionInfo?> = withContext(Dispa
     fun open(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
-    AlertDialog(onDismissRequest = close, title = { Text("Обновления") }, text = {
+    EekrAlertDialog(onDismissRequest = close, title = { Text("Обновления") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Caption("Установлено · ${BuildConfig.VERSION_NAME}")
             version?.let { current ->

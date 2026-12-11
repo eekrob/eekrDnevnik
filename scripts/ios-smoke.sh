@@ -24,3 +24,8 @@ sleep 2
 xcrun simctl io "$device" screenshot out/screenshots/iOS-schedule.png
 test -s out/screenshots/iOS-dashboard.png
 test -s out/screenshots/iOS-schedule.png
+
+xcrun simctl launch --terminate-running-process "$device" com.eekrob.eekrdnevnik -active.mode demo -preview.route journal -preview.theme Midnight
+sleep 3
+xcrun simctl io "$device" screenshot out/screenshots/iOS-journal.png
+test -s out/screenshots/iOS-journal.png
