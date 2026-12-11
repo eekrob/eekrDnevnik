@@ -30,17 +30,27 @@ struct EekrPalette {
         return parsed
     }()
 
-    init(_ preferences: Preferences = Preferences(), light: Bool = false) {
-        let source = Self.tokens[light ? "light" : "dark"] as? [String: String] ?? [:]
+    private static let themes = tokens["themes"] as? [String: [String: String]] ?? [:]
+    static let names = ["System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass"]
+        + (tokens["themeOrder"] as? [String] ?? [])
+
+    static func usesLightAppearance(_ name: String) -> Bool {
+        name == "eekr Light" || themes[name]?["appearance"] == "light"
+    }
+
+    init(_ preferences: Preferences = Preferences(), light: Bool = false, dashboard: Bool = false) {
+        let preset = Self.themes[preferences.theme] ?? [:]
+        let defaults = Self.tokens[(light || Self.usesLightAppearance(preferences.theme)) ? "light" : "dark"] as? [String: String] ?? [:]
+        let source = defaults.merging(preset) { _, value in value }
         let size = Self.tokens["geometry"] as? [String: Double] ?? [:]
         func color(_ name: String, _ fallback: String) -> Color { Color(eekrHex: source[name] ?? fallback) }
-        background = preferences.theme == "eekr AMOLED" ? .black : color("background", "1C1B19")
-        surface = color("surface", "272522")
-        raised = color("raised", "322F29")
-        border = color("border", "453F34")
-        accent = preferences.accent.isEmpty ? color("accent", "EED5A0") : Color(eekrHex: preferences.accent)
-        let hex = preferences.accent.isEmpty ? (source["accent"] ?? "EED5A0") : preferences.accent
-        let rgb = UInt32(hex, radix: 16) ?? 0xEED5A0
+        background = preferences.theme == "eekr AMOLED" ? .black : color("background", "17181C")
+        surface = color("surface", "22242A")
+        raised = color("raised", "2F323A")
+        border = color("border", "484C56")
+        accent = preferences.accent.isEmpty ? color("accent", "FF8886") : Color(eekrHex: preferences.accent)
+        let hex = preferences.accent.isEmpty ? (source["accent"] ?? "FF8886") : preferences.accent
+        let rgb = UInt32(hex, radix: 16) ?? 0xFF8886
         func channel(_ shift: UInt32) -> Double {
             let v = Double((rgb >> shift) & 255) / 255
             return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
@@ -48,15 +58,17 @@ struct EekrPalette {
         let luminance = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
         onAccent = luminance > 0.179 ? .black : .white
         motion = preferences.motion
-        text = color("text", "F1E2BF")
-        muted = color("muted", "BCB29C")
+        text = color("text", "F4F4F6")
+        muted = color("muted", "BCC0C9")
         success = color("success", "B4CE96")
         warning = color("warning", "F4B091")
         error = color("error", "FF8886")
         radius = size["card"] ?? 16
         control = size["control"] ?? 11
-        spacing = preferences.compact ? 8 : size["spacing"] ?? 12
-        inset = preferences.compact ? 12 : size["inset"] ?? 18
+        let density = dashboard ? preferences.dashboardDensity : nil
+        let compact = density == "compact" || ((density == nil || density == "system") && preferences.compact)
+        spacing = density == "expanded" ? 18 : compact ? 8 : size["spacing"] ?? 12
+        inset = density == "expanded" ? 22 : compact ? 12 : size["inset"] ?? 18
         opacity = preferences.opacity
         animation = (size["animationMs"] ?? 180) / 1000
         glass = preferences.theme == "eekr Glass"
@@ -65,7 +77,7 @@ struct EekrPalette {
 
 extension Color {
     init(eekrHex hex: String) {
-        let value = UInt32(hex, radix: 16) ?? 0xEED5A0
+        let value = UInt32(hex, radix: 16) ?? 0xFF8886
         self.init(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255, blue: Double(value & 255) / 255)
     }
 }
@@ -100,6 +112,7 @@ enum EekrType {
 }
 struct EekrCard<Content: View>: View {
     @Environment(\.eekr) private var palette
+    @Environment(\.accessibilityReduceTransparency) private var reduced
     var glass: Bool
     let content: Content
     init(glass: Bool = false, @ViewBuilder content: () -> Content) {
@@ -112,12 +125,17 @@ struct EekrCard<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(palette.spacing + 2)
             .background {
-                if palette.glass { shape.fill(.ultraThinMaterial) }
+                if palette.glass && !reduced { shape.fill(.ultraThinMaterial) }
                 shape.fill(LinearGradient(colors: [glass ? palette.raised : palette.surface, palette.surface],
                                           startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .opacity(palette.opacity * (palette.glass ? 0.74 : 1))
+                    .opacity(reduced ? 1 : palette.opacity * (palette.glass ? 0.74 : 1))
             }
             .overlay { shape.strokeBorder(palette.border) }
+            .background {
+                if #available(iOS 26.0, *), glass && palette.glass && !reduced {
+                    shape.fill(.clear).glassEffect(.regular, in: shape)
+                }
+            }
     }
 }
 

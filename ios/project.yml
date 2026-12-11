@@ -5,10 +5,9 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.2"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     EEKR_IOS_BUNDLE_ID: com.eekrob.eekrdnevnik
-    EEKR_APP_GROUP: group.com.eekrob.eekrdnevnik
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: NO
 schemes:
@@ -26,19 +25,17 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(EEKR_IOS_BUNDLE_ID)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIcon-Midnight
         PROVISIONING_PROFILE_SPECIFIER: $(EEKR_APP_PROFILE)
-        CODE_SIGN_ENTITLEMENTS: App.entitlements
     sources:
       - path: Sources/App
       - path: Sources/Core
       - path: Sources/Intents
-      - path: Sources/Live
       - path: ../assets/fonts
         buildPhase: resources
       - path: ../shared/design-tokens/eekr.json
         buildPhase: resources
     dependencies:
-      - target: DnevnikWidgets
       - sdk: libsqlite3.tbd
     info:
       path: GeneratedApp-Info.plist
@@ -50,42 +47,10 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.eekrob.eekrdnevnik
             CFBundleURLSchemes: [eekrdnevnik]
-        EekrAppGroup: $(EEKR_APP_GROUP)
         UIAppFonts: [Unbounded.ttf, Inter.ttf, JetBrainsMono.ttf]
         UILaunchScreen: {}
-        NSSupportsLiveActivities: YES
+        NSCameraUsageDescription: Сканирование конспектов в локальную PDF-библиотеку.
         NSFaceIDUsageDescription: Face ID защищает доступ к локальным учебным данным.
         NSCalendarsWriteOnlyAccessUsageDescription: Сохраняет выбранные занятия в системный календарь.
         BGTaskSchedulerPermittedIdentifiers: [$(EEKR_IOS_BUNDLE_ID).refresh]
         UIBackgroundModes: [fetch]
-  DnevnikWidgets:
-    type: app-extension
-    platform: iOS
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(EEKR_IOS_BUNDLE_ID).widgets
-        PROVISIONING_PROFILE_SPECIFIER: $(EEKR_WIDGET_PROFILE)
-        CODE_SIGN_ENTITLEMENTS: Widgets.entitlements
-        APPLICATION_EXTENSION_API_ONLY: YES
-        SKIP_INSTALL: YES
-    sources:
-      - path: Sources/Widgets
-      - path: Sources/Core/Models.swift
-      - path: Sources/Core/WidgetSnapshot.swift
-      - path: Sources/Live/StudyActivity.swift
-      - path: Sources/App/EekrUI.swift
-      - path: ../assets/fonts
-        buildPhase: resources
-      - path: ../shared/design-tokens/eekr.json
-        buildPhase: resources
-    info:
-      path: GeneratedWidgets-Info.plist
-      properties:
-        CFBundleDisplayName: eekrDnevnik
-        CFBundleDevelopmentRegion: ru
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        EekrAppGroup: $(EEKR_APP_GROUP)
-        UIAppFonts: [Unbounded.ttf, Inter.ttf, JetBrainsMono.ttf]
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension

@@ -1,6 +1,6 @@
 import Foundation
 
-struct Institution: Codable, Identifiable, Sendable { let id: String; let name: String }
+struct Institution: Codable, Identifiable, Sendable { let id: String; let name: String; var offsetSeconds: Int? = nil }
 struct StudyGroup: Codable, Identifiable, Sendable { let id: String; let name: String; let schoolId: String }
 struct Account: Codable, Identifiable, Sendable {
     let id: String
@@ -24,12 +24,17 @@ struct Lesson: Codable, Identifiable, Hashable, Sendable {
     var teacher = ""
     var cancelled = false
     var teacherIds: String? = nil
+    var topic: String? = nil
+    var subjectId: String? = nil
+    var statusKnown: Bool? = nil
     var details: String {
         let time = [start, end].filter { !$0.isEmpty }.joined(separator: "–")
         return [time, room, teacher].filter { !$0.isEmpty }.joined(separator: " · ")
     }
     func startAt(_ clock: StudyClock) -> Date? { clock.at(date, start) }
-    func endAt(_ clock: StudyClock) -> Date? { clock.at(date, end) }
+    func endAt(_ clock: StudyClock) -> Date? {
+        clock.at(!start.isEmpty && !end.isEmpty && end < start ? clock.shift(date, 1) : date, end)
+    }
 }
 
 struct Grade: Codable, Identifiable, Sendable {
@@ -39,8 +44,24 @@ struct Grade: Codable, Identifiable, Sendable {
     let date: String
     var weight: Double? = nil
     var included = true
+    var lessonId: String? = nil
+    var lessonDate: String? = nil
+    var subjectId: String? = nil
+    var teacher: String? = nil
+    var workType: String? = nil
+    var gradingType: String? = nil
+    var localizedValue: String? = nil
+    var number: Int? = nil
 }
-struct Attachment: Codable, Sendable { let name: String; let url: String }
+struct Attachment: Codable, Sendable {
+    let name: String
+    let url: String
+    var id: String? = nil
+    var browserUrl: String? = nil
+    var browserOnly: Bool? = nil
+    var fileType: String? = nil
+    var downloadAvailable: Bool { browserOnly != true }
+}
 struct Homework: Codable, Identifiable, Sendable {
     let id: String
     let subject: String
@@ -48,6 +69,10 @@ struct Homework: Codable, Identifiable, Sendable {
     let date: String
     var attachments = [Attachment]()
     var priority = 0
+    var fileIds: [String]? = nil
+    var hasUnresolvedFiles: Bool {
+        (fileIds ?? []).contains { id in !attachments.contains { $0.id == id && $0.downloadAvailable } }
+    }
 }
 struct Change: Codable, Identifiable, Sendable {
     let date: Int64
@@ -66,6 +91,80 @@ struct Diagnostic: Codable, Sendable {
     let status: Int
     let durationMs: Int
 }
+struct ReportingPeriod: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let start: String
+    let end: String
+    var number: Int? = nil
+    var type: String? = nil
+}
+
+struct GroupRank: Codable, Identifiable, Sendable {
+    let id: String
+    let subject: String
+    let position: Int
+    let participants: Int
+}
+
+struct PeriodAnalytics: Codable, Sendable {
+    var marks: [Grade]?
+    var final: [Grade]?
+    var attendance: [String: Int]?
+    var ranks: [GroupRank]?
+    var officialAverages: [String: Double]?
+    var subjects: [String]?
+    var attendanceRecords: [AttendanceRecord]?
+    var marksFrom: String?
+    var marksTo: String?
+    var marksComplete: Bool?
+}
+struct AttendanceRecord: Codable, Sendable, Identifiable {
+    let lessonId: String
+    let status: String
+    var date: String?
+    var created: String?
+    var subject: String?
+    var comment: String?
+    var id: String { lessonId }
+}
+
+struct ScheduleAppearance: Codable, Sendable {
+    var anchor = ""
+    var odd = true
+    var colors = [String: String]()
+
+    func weekLabel(_ day: String, _ clock: StudyClock) -> String? {
+        guard let start = clock.at(clock.monday(anchor), "12:00"), let end = clock.at(clock.monday(day), "12:00") else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = clock.zone
+        let weeks = (calendar.dateComponents([.day], from: start, to: end).day ?? 0) / 7
+        return (weeks.isMultiple(of: 2) == odd) ? "Нечётная неделя" : "Чётная неделя"
+    }
+}
+
+struct StudyEntryItem: Codable, Identifiable, Sendable {
+    var id = UUID().uuidString
+    var title: String
+    var detail = ""
+    var done = false
+    var count = 0
+    var target = 0
+    var deadline: Date?
+}
+
+struct StudyWorkspace: Codable, Sendable {
+    var notebook = [StudyEntryItem]()
+    var checklists = [String: [StudyEntryItem]]()
+    var reminders = [StudyEntryItem]()
+    var goals = [StudyEntryItem]()
+    var flashcards = [StudyEntryItem]()
+    var timerEnd: Date?
+    var timerStarted: Date?
+    var timerIsBreak: Bool?
+    var completedStudySeconds: Int?
+}
+
 struct Snapshot: Codable, Sendable {
     var weeks = [String: StudyWeek]()
     var grades = [Grade]()
@@ -76,8 +175,35 @@ struct Snapshot: Codable, Sendable {
     var localTasks = [Homework]()
     var lastSync: Int64 = 0
     var optionalSync: Int64 = 0
+    var syncSections: [String: SectionSync]?
+    var events: [AcademicEvent]?
+    var deadlineWatch: [String: Int64]?
+    var deadlineChecked: Int64?
+    var lastKnownReleaseTag: String?
+    var reportingPeriods: [ReportingPeriod]?
+    var analytics: [String: PeriodAnalytics]?
+    var scheduleAppearance: ScheduleAppearance?
+    var directory: [String]?
+    var study: StudyWorkspace?
     var lessons: [Lesson] { weeks.values.flatMap(\.rows).sorted(by: lessonOrder) }
     var tasks: [Homework] { (homework + localTasks).sorted { $0.date < $1.date } }
+
+    func withoutDemoData() -> Snapshot {
+        var clean = self
+        clean.weeks = weeks.filter { $0.value.source != "demo" }.mapValues { week in
+            var result = week
+            result.rows.removeAll { $0.id.hasPrefix("demo-") }
+            return result
+        }
+        clean.grades.removeAll { $0.id.hasPrefix("demo-") }
+        clean.homework.removeAll { $0.id.hasPrefix("demo-") }
+        clean.changes.removeAll { $0.before?.id.hasPrefix("demo-") == true || $0.after?.id.hasPrefix("demo-") == true }
+        clean.notes = notes.filter { !$0.key.hasPrefix("demo-") }
+        clean.done = done.filter { !$0.hasPrefix("demo-") }
+        if let checks = study?.checklists { clean.study?.checklists = checks.filter { !$0.key.hasPrefix("demo-") } }
+        return clean
+    }
+
 }
 struct Preferences: Codable, Sendable {
     var theme = "System"
@@ -92,7 +218,44 @@ struct Preferences: Codable, Sendable {
     var compact = false
     var motion = true
     var haptics = true
-    var dashboard = ["live", "schedule", "changes", "grades", "homework"]
+    var dashboard = ["live", "schedule", "changes", "grades", "homework", "events"]
+    var syncMode: SyncMode?
+    var gradeColors: [String: String]?
+    var historyDays: Int?
+    var enabledEvents: [EventCategory]?
+    var hideEventDetails: Bool?
+    var carouselLimit: Int?
+    var quietStart: Int?
+    var quietEnd: Int?
+    var groupGradeNotifications: Bool?
+    var showFinalInCarousel: Bool?
+    var showGradeWeight: Bool?
+    var showGradeDate: Bool?
+    var offlineWeeks: Int?
+    var dailySummary: Bool?
+    var weeklySummary: Bool?
+    var summaryHour: Int?
+    var homeworkLead: Int?
+    var disabledNoticeTypes: [String]?
+    var dashboardDensity: String?
+    var journalMode: String?
+    var carouselSize: String?
+    var showGradeWork: Bool?
+    var showGradeAverage: Bool?
+    var showGradeAttendance: Bool?
+    var showGradeRank: Bool?
+    var carouselDateGroups: Bool?
+    var carouselHaptics: Bool?
+    var eventPreviewLimit: Int?
+    var eventPreviewCategories: [EventCategory]?
+    var eventPreviewUnreadOnly: Bool?
+    var eventGroupMode: String?
+    var eventOldestFirst: Bool?
+    var notificationDays: [Int]?
+    var hideGradeDetails: Bool?
+    var hideHomeworkDetails: Bool?
+    var hidePersonalDetails: Bool?
+    var noticeSound: Bool?
     var clock: StudyClock { StudyClock(zone: TimeZone(identifier: zone) ?? .current) }
 }
 
@@ -152,7 +315,7 @@ struct DayState {
 }
 func dayState(_ rows: [Lesson], _ now: Date, _ clock: StudyClock) -> DayState {
     let date = clock.day(now)
-    let today = rows.filter { $0.date == date }
+    let today = rows.filter { $0.date == date || ($0.date == clock.shift(date, -1) && ($0.endAt(clock).map { $0 > now } ?? false)) }
     let active = today.filter { !$0.cancelled }.sorted(by: lessonOrder)
     let current = active.first { lesson in
         guard let start = lesson.startAt(clock), let end = lesson.endAt(clock) else { return false }
@@ -195,32 +358,59 @@ func differences(_ before: [Lesson], _ after: [Lesson], _ date: Int64) -> [Chang
         if previous.name != lesson.name { kinds.append("Замена предмета") }
         if previous.room != lesson.room { kinds.append("Кабинет") }
         if previous.teacher != lesson.teacher || previous.teacherIds != lesson.teacherIds { kinds.append("Преподаватель") }
+        if let topic = lesson.topic, let oldTopic = previous.topic, topic != oldTopic { kinds.append("Тема") }
         return kinds.isEmpty ? nil : Change(date: date, kinds: kinds, before: previous, after: lesson)
     }
     return changes + before.filter { !current.contains($0.id) }.map { Change(date: date, kinds: ["Убрано из расписания"], before: $0, after: nil) }
 }
 func average(_ grades: [Grade]) -> Double? {
     let numbers = grades.compactMap { mark -> (Double, Double)? in
-        guard mark.included, let value = Int(mark.value), (1...5).contains(value) else { return nil }
+        guard mark.included, mark.gradingType == nil || mark.gradingType?.lowercased() == "mark5", let value = Int(mark.value), (1...5).contains(value) else { return nil }
         let weight = mark.weight.flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? 1
         return (Double(value), weight)
     }
-    guard !numbers.isEmpty else { return nil }
-    return numbers.reduce(0) { $0 + $1.0 * $1.1 } / numbers.reduce(0) { $0 + $1.1 }
+    guard let scale = numbers.map({ $0.1 }).max() else { return nil }
+    return numbers.reduce(0) { $0 + $1.0 * ($1.1 / scale) } /
+        numbers.reduce(0) { $0 + $1.1 / scale }
 }
-func pageCount(_ count: Int, _ capacity: Int) -> Int { max(1, (count + capacity - 1) / capacity) }
-func pageOf<T>(_ list: [T], _ page: Int, _ capacity: Int) -> [T] {
-    let offset = min(max(0, page), pageCount(list.count, capacity) - 1) * capacity
-    return Array(list.dropFirst(offset).prefix(capacity))
+struct JournalRow: Identifiable {
+    let subject: String
+    let marks: [Grade]
+    let finalMarks: [Grade]
+    var id: String { subject }
 }
+
+func journalRows(_ marks: [Grade], _ final: [Grade] = [], subjects: [String] = []) -> [JournalRow] {
+    let bySubject = Dictionary(grouping: marks, by: \.subject)
+    let finalBySubject = Dictionary(grouping: final, by: \.subject)
+    return Set(bySubject.keys).union(finalBySubject.keys).union(subjects).sorted().map {
+        JournalRow(subject: $0, marks: (bySubject[$0] ?? []).sorted { $0.date < $1.date },
+                   finalMarks: (finalBySubject[$0] ?? []).sorted { $0.date < $1.date })
+    }
+}
+
 enum OAuth {
+    static let clientID = "b8006d75-70a9-4291-885c-13d8511bb2ae"
+    static let callback = "eekrdnevnik://oauth/callback"
+
+    static func authorizationURL(client: String = clientID, state: String? = nil) -> URL? {
+        let client = client.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard client.range(of: "^[A-Za-z0-9._-]{6,128}$", options: .regularExpression) != nil else { return nil }
+        var url = URLComponents(string: "https://login.dnevnik.ru/oauth2")
+        var items = [URLQueryItem(name: "response_type", value: "token"), URLQueryItem(name: "client_id", value: client),
+                     URLQueryItem(name: "scope", value: "CommonInfo,EducationalInfo")]
+        if let state { items += [URLQueryItem(name: "redirect_uri", value: callback), URLQueryItem(name: "state", value: state)] }
+        url?.queryItems = items
+        return url?.url
+    }
+
     static func token(_ input: String, expectedState: String? = nil) -> String? {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate: String
         if value.contains("://") {
             guard let url = URLComponents(string: value) else { return nil }
             if expectedState != nil {
-                guard url.scheme == "eekrdnevnik", url.host == "oauth", url.path == "/callback" else { return nil }
+                guard url.scheme == "eekrdnevnik", url.host == "oauth", url.path == "/callback", url.user == nil, url.password == nil, url.port == nil else { return nil }
             }
             var items = url.queryItems ?? []
             if let fragment = url.percentEncodedFragment, let extra = URLComponents(string: "https://example.invalid/?" + fragment)?.queryItems {

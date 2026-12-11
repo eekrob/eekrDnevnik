@@ -9,20 +9,29 @@ on:
       version:
         type: string
         required: false
-        default: '0.1.2'
+        default: '0.2.0'
+      source_ref:
+        type: string
+        required: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: ios-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ios:
     runs-on: macos-15
     timeout-minutes: 45
     env:
-      EEKR_VERSION: ${{ inputs.version || '0.1.2' }}
+      EEKR_VERSION: ${{ inputs.version || '0.2.0' }}
       EEKR_VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
@@ -33,10 +42,15 @@ jobs:
           cd ios
           xcodegen generate
           xcodebuild -list -project eekrDnevnik.xcodeproj
+      - name: Check shared theme contrast
+        if: ${{ hashFiles('scripts/check-themes.py') != '' }}
+        run: python3 scripts/check-themes.py
+      - name: Check platform contracts
+        run: python3 scripts/check-contracts.py
       - name: Test work with cached data and API fixtures
         working-directory: ios
         run: swift test
-      - name: Build simulator app and extension
+      - name: Build simulator app
         working-directory: ios
         run: |
           set -o pipefail
@@ -47,12 +61,10 @@ jobs:
           ditto -c -k --keepParent "$RUNNER_TEMP/eekr-sim/Build/Products/Debug-iphonesimulator/eekrDnevnik.app" ../out/ios/eekrDnevnik-simulator.zip
       - name: Archive and export IPA
         env:
-          IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
-          IOS_WIDGET_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
+          IOS_CERTIFICATE_P12_BASE64: ${{ github.event_name != 'pull_request' && secrets.IOS_CERTIFICATE_P12_BASE64 || '' }}
+          IOS_CERTIFICATE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.IOS_CERTIFICATE_PASSWORD || '' }}
+          IOS_APP_PROFILE_BASE64: ${{ github.event_name != 'pull_request' && secrets.IOS_APP_PROFILE_BASE64 || '' }}
           IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'release-testing' }}
-          IOS_APP_GROUP: ${{ vars.IOS_APP_GROUP || 'group.com.eekrob.eekrdnevnik' }}
         run: bash scripts/ios-archive.sh
       - name: Upload iOS packages
         uses: actions/upload-artifact@v4
@@ -61,12 +73,11 @@ jobs:
           path: out/ios/
           if-no-files-found: error
       - name: Launch demo on iPhone simulator and capture screens
-        continue-on-error: true
-        timeout-minutes: 7
+        timeout-minutes: 10
         run: bash scripts/ios-smoke.sh "$RUNNER_TEMP/eekr-sim/Build/Products/Debug-iphonesimulator/eekrDnevnik.app"
       - name: Upload iOS smoke screenshots
         uses: actions/upload-artifact@v4
         with:
           name: eekrDnevnik-iOS-Screenshots
           path: out/screenshots/
-          if-no-files-found: ignore
+          if-no-files-found: error

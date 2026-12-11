@@ -1,0 +1,12 @@
+{
+  "from": "2026-09-01",
+  "to": "2026-09-07",
+  "before": [
+    {"id":"1001","subject":"Физика","value":"3","date":"2026-09-04","weight":2,"included":true},
+    {"id":"1002","subject":"История","value":"5","date":"2026-09-05","included":true}
+  ],
+  "after": [
+    {"id":"1001","subject":"Физика","value":"4","date":"2026-09-04","weight":2,"included":true},
+    {"id":"1003","subject":"Математика","value":"4/5","date":"2026-09-06","included":true}
+  ]
+}

@@ -1,5 +1,20 @@
 {
-  "dark": {"background":"1C1B19","surface":"272522","raised":"322F29","border":"453F34","accent":"EED5A0","text":"F1E2BF","muted":"BCB29C","success":"B4CE96","warning":"F4B091","error":"FF8886"},
-  "light": {"background":"F7F1E6","surface":"FFF9ED","raised":"EEE3CE","border":"CBBEA5","accent":"815A23","text":"28231D","muted":"655744","success":"356447","warning":"8E500B","error":"AC303A"},
-  "geometry": {"card":16,"control":11,"spacing":12,"inset":18,"animationMs":180}
+  "dark": {"background":"17181C","surface":"22242A","raised":"2F323A","border":"484C56","accent":"FF8886","text":"F4F4F6","muted":"BCC0C9","success":"B4CE96","warning":"F4B091","error":"FF8886"},
+  "light": {"background":"F1F2F5","surface":"FFFFFF","raised":"E3E5EA","border":"C6CAD2","accent":"A72D3D","text":"21242A","muted":"515966","success":"356447","warning":"8E500B","error":"AC303A"},
+  "geometry": {"card":16,"control":11,"spacing":12,"inset":18,"animationMs":180},
+  "themes": {
+    "Midnight": {"appearance":"dark","background":"0A1021","surface":"121D36","raised":"1B2A49","border":"344972","accent":"9EBBFF","text":"EDF2FF","muted":"B1BED9"},
+    "Nord": {"appearance":"dark","background":"202632","surface":"2B3340","raised":"384354","border":"536579","accent":"A3DADD","text":"ECF1F8","muted":"BCC9DB"},
+    "Sakura": {"appearance":"light","background":"FFF0F4","surface":"FFF8FA","raised":"F8DCE7","border":"D7AABD","accent":"963856","text":"341D29","muted":"704959"},
+    "Forest": {"appearance":"dark","background":"11201B","surface":"1A2C23","raised":"233D2F","border":"435F4C","accent":"AFDBA8","text":"E9F5E9","muted":"B1CDB9"},
+    "Cyber": {"appearance":"dark","background":"110B1D","surface":"1E132E","raised":"302044","border":"5A3D78","accent":"E9FA68","text":"F6EDFF","muted":"CDBDDF"},
+    "Ocean": {"appearance":"dark","background":"061F2C","surface":"0C2E40","raised":"153E54","border":"366078","accent":"75E4EA","text":"E9FAFC","muted":"ABCCD9"},
+    "Lavender": {"appearance":"light","background":"F2EEFC","surface":"FAF7FF","raised":"E9E0F8","border":"C4B0DD","accent":"654094","text":"281B39","muted":"634F79"},
+    "Crimson": {"appearance":"dark","background":"250E17","surface":"341520","raised":"482031","border":"6E384E","accent":"FFA1B9","text":"FFEAF0","muted":"DDB3C1"},
+    "Mocha": {"appearance":"dark","background":"211814","surface":"30221D","raised":"42302A","border":"664C40","accent":"F2BD93","text":"F8ECE0","muted":"D7BEAD"},
+    "Snow": {"appearance":"light","background":"EDF2F7","surface":"FFFFFF","raised":"E2EAF4","border":"B0BFD1","accent":"305784","text":"192738","muted":"4C6076"},
+    "Graphite": {"appearance":"dark","background":"161719","surface":"232427","raised":"313236","border":"51545B","accent":"C6D0DD","text":"F3F4F6","muted":"BDBFC6"},
+    "Sunset": {"appearance":"dark","background":"251618","surface":"382021","raised":"50302E","border":"794C44","accent":"FFB685","text":"FFF0E5","muted":"E0BDB1"}
+  },
+  "themeOrder": ["Midnight","Nord","Sakura","Forest","Cyber","Ocean","Lavender","Crimson","Mocha","Snow","Graphite","Sunset"]
 }

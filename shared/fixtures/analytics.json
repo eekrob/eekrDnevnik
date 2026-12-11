@@ -1,0 +1,24 @@
+{
+  "edu-groups/789/reporting-periods": [
+    {"id_str":"900","start":"2026-09-01T00:00:00","finish":"2026-12-25T00:00:00","name":"Первый семестр"}
+  ],
+  "persons/456/edu-groups/789/marks/2026-09-01/2026-12-05T23:59:59": [
+    {"id_str":"10","subject":{"name":"Математика"},"value":"4","date":"2026-12-01T00:00:00","weight":2},
+    {"id_str":"11","subject":{"name":"Математика"},"value":"5","date":"2026-12-02T00:00:00"}
+  ],
+  "persons/456/edu-groups/789/allfinalmarks": {
+    "marks":[{"id_str":"20","work_str":"40","value":"5","date":"2026-12-23"}],
+    "works":[{"id_str":"40","subjectId":71}],
+    "subjects":[{"id":71,"name":"Математика"}]
+  },
+  "persons/456/lesson-log-entries?startDate=2026-09-01&endDate=2026-12-05T23:59:59": {
+    "logEntries":[{"lesson_str":"30","status":"late"},{"lesson_str":"31","status":"absent"}],
+    "lessons":[{"id_str":"30","group":789},{"id_str":"31","group":999}]
+  },
+  "edu-groups/789/reporting-periods/900/avg-marks/2026-12-05": [
+    {"person_str":"456","per-subject-averages":[{"subject_str":"71","avg-mark-value":"4,5"}]},
+    {"person_str":"457","per-subject-averages":[{"subject_str":"71","avg-mark-value":"5"}]},
+    {"person_str":"458","per-subject-averages":[{"subject_str":"71","avg-mark-value":"4.5"}]}
+  ],
+  "edu-groups/789/subjects": [{"id_str":"71","name":"Математика"}]
+}

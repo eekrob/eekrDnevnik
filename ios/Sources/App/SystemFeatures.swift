@@ -2,98 +2,177 @@ import AuthenticationServices
 import BackgroundTasks
 import EventKit
 import LocalAuthentication
+import Network
 import SwiftUI
 import UIKit
 import UserNotifications
 
 @MainActor final class LoginBrowser: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
+    @Published private(set) var message = ""
+    @Published private(set) var active = false
     private var session: ASWebAuthenticationSession?
+    private var state: String?
+    private var started: Date?
 
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         return scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow ?? scenes.first?.keyWindow ?? ASPresentationAnchor()
     }
-    func start(_ client: String, completion: @escaping @MainActor (String?) -> Void) -> Bool {
-        let trimmed = client.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.range(of: "^[A-Za-z0-9._-]{6,128}$", options: .regularExpression) != nil else { return false }
-        session?.cancel()
-        let state = UUID().uuidString
-        var url = URLComponents(string: "https://login.dnevnik.ru/oauth2")
-        url?.queryItems = [
-            URLQueryItem(name: "response_type", value: "token"), URLQueryItem(name: "client_id", value: trimmed),
-            URLQueryItem(name: "scope", value: "CommonInfo,EducationalInfo"),
-            URLQueryItem(name: "redirect_uri", value: "eekrdnevnik://oauth/callback"), URLQueryItem(name: "state", value: state)
-        ]
-        guard let target = url?.url else { return false }
-        let auth = ASWebAuthenticationSession(url: target, callbackURLScheme: "eekrdnevnik") { callback, _ in
-            let token = callback.flatMap { OAuth.token($0.absoluteString, expectedState: state) }
-            Task { @MainActor in completion(token) }
+
+    func start(_ client: String, store: DnevnikStore) {
+        guard !active, !store.busy else { return }
+        let nonce = UUID().uuidString
+        guard let url = OAuth.authorizationURL(client: client, state: nonce) else {
+            message = "Проверь Client ID"
+            return
+        }
+        message = ""
+        state = nonce
+        started = Date()
+        let auth = ASWebAuthenticationSession(url: url, callbackURLScheme: "eekrdnevnik") { [weak self] callback, _ in
+            Task { @MainActor in
+                guard let self, self.state == nonce else { return }
+                self.finish(callback, store: store)
+            }
         }
         auth.presentationContextProvider = self
-        auth.prefersEphemeralWebBrowserSession = true
         session = auth
-        return auth.start()
+        active = auth.start()
+        if !active {
+            state = nil
+            session = nil
+            message = "Не удалось открыть вход. Попробуй ручной вход."
+        }
     }
+
+    func finish(_ url: URL?, store: DnevnikStore) {
+        guard let state else { return }
+        let age = started.map { Date().timeIntervalSince($0) } ?? -1
+        started = nil
+        self.state = nil
+        session = nil
+        active = false
+        guard age >= 0, age <= 900, let url, let token = OAuth.token(url.absoluteString, expectedState: state) else {
+            message = "Вход прерван или Дневник.ру не вернул токен. Попробуй ещё раз или используй ручной вход."
+            return
+        }
+        Task { await submit(token, store: store) }
+    }
+
+    func submit(_ token: String, store: DnevnikStore) async {
+        message = ""
+        if await store.connect(token) { store.route = "home" }
+    }
+
 }
 
-enum StudyNotifications {
+@MainActor enum StudyNotifications {
+    private static var revision = 0
     static let prefix = "eekr-study-"
     static func request() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
     static func clear() {
+        revision += 1
         let center = UNUserNotificationCenter.current()
         center.removeAllDeliveredNotifications()
         center.removeAllPendingNotificationRequests()
     }
-    static func plan(_ snapshot: Snapshot, _ prefs: Preferences) async {
+    static func plan(_ snapshot: Snapshot, _ prefs: Preferences, clock: StudyClock) async {
+        revision += 1
+        let current = revision
         let center = UNUserNotificationCenter.current()
-        let old = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix(prefix) }.map(\.identifier)
-        center.removePendingNotificationRequests(withIdentifiers: old)
+        let pending = await center.pendingNotificationRequests()
+        let old = pending.filter { $0.identifier.hasPrefix(prefix) }.map(\.identifier)
+        let eventById = Dictionary((snapshot.events ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let obsoleteEvents = pending.filter { item in
+            guard item.identifier.hasPrefix("event-") else { return false }
+            if !prefs.notifications || prefs.quiet { return true }
+            guard let event = (item.content.userInfo["eventId"] as? String).flatMap({ eventById[$0] }) else { return false }
+            return event.archived || event.read || !prefs.allowsNotice(event)
+        }.map(\.identifier)
+        guard current == revision else { return }
+        center.removePendingNotificationRequests(withIdentifiers: old + obsoleteEvents)
         guard prefs.notifications else { return }
         let now = Date()
-        let clock = prefs.clock
         let today = clock.day(now)
         var events = [(String, String, Date, String)]()
-        for lesson in snapshot.lessons where !lesson.cancelled && (today...clock.shift(today, 3)).contains(lesson.date) {
-            let delay = TimeInterval(prefs.leadMinutes * 60)
-            if let start = lesson.startAt(clock)?.addingTimeInterval(-delay) {
-                events.append(("start-\(lesson.id)", "Скоро начало занятия", start, lesson.name))
-            }
-            if let end = lesson.endAt(clock)?.addingTimeInterval(-delay) {
-                events.append(("end-\(lesson.id)", "Скоро конец занятия", end, lesson.name))
+        let schedule = snapshot.lessons.filter { (clock.shift(today, -1)...clock.shift(today, 3)).contains($0.date) }
+        for notice in lessonNotices(schedule, clock: clock, lead: prefs.leadMinutes) where prefs.allowsNotice(notice.kind, category: .schedule) {
+            events.append(("\(notice.kind)-\(notice.id)", notice.title, notice.at, notice.detail))
+        }
+        for task in snapshot.tasks where prefs.allowsNotice("homework", category: .homework) && !snapshot.done.contains(task.id) {
+            if let deadline = clock.at(task.date, "23:59") {
+                events.append(("homework-\(task.id)", "Напоминание о задании", deadline.addingTimeInterval(-Double(max(1,min(1440,prefs.homeworkLead ?? 60)) * 60)), task.subject))
             }
         }
-        for task in snapshot.tasks where !snapshot.done.contains(task.id) {
-            if let deadline = clock.at(task.date, "18:00") { events.append(("homework-\(task.id)", "Срок задания", deadline, task.subject)) }
+        if let study = snapshot.study {
+            for reminder in study.reminders where prefs.allowsNotice("personal", category: .homework) {
+                if let at = reminder.deadline { events.append(("personal-\(reminder.id)", "Учебное напоминание", at, reminder.title)) }
+            }
+            if prefs.allowsNotice("timer", category: .system), let end = study.timerEnd { events.append(("timer", "Таймер задания", end, "Время вышло")) }
         }
-        for event in events.filter({ $0.2 > now }).sorted(by: { $0.2 < $1.2 }).prefix(55) {
+        for weekly in [false, true] where (weekly ? prefs.weeklySummary == true : prefs.dailySummary == true) {
+            if let at = nextSummary(now: now, clock: clock, hour: prefs.summaryHour ?? 18, weekly: weekly) {
+                let count = (snapshot.events ?? []).filter { !$0.read && !$0.archived && $0.detected >= epochMs(now) - (weekly ? 604_800_000 : 86_400_000) }.count
+                if count > 0 { events.append((weekly ? "summary-week" : "summary-day", weekly ? "Недельная сводка" : "Учебная сводка", at, "Непрочитанных событий: \(count)")) }
+            }
+        }
+        for event in events.filter({ $0.2 > now && prefs.allowsDay($0.2, clock: clock) }).sorted(by: { $0.2 < $1.2 }).prefix(40) {
+            guard current == revision else { return }
             let content = UNMutableNotificationContent()
             content.title = event.1
-            content.body = event.3
-            content.sound = prefs.quiet ? nil : .default
+            let category: EventCategory = event.0.hasPrefix("homework-") || event.0.hasPrefix("personal-") ? .homework : event.0.hasPrefix("summary") || event.0 == "timer" ? .system : .schedule
+            content.body = prefs.redact(category) ? "Открой eekrDnevnik для подробностей" : event.3
+            content.sound = prefs.noticeSound == false || prefs.quiet || NotificationEngine.quietEnd(now: event.2, clock: clock, start: prefs.quietStart, end: prefs.quietEnd) != nil ? nil : .default
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, event.2.timeIntervalSinceNow), repeats: false)
             try? await center.add(UNNotificationRequest(identifier: prefix + event.0, content: content, trigger: trigger))
         }
     }
-    static func changes(_ schedule: Int, _ grades: Int, _ homework: Int, _ prefs: Preferences) async {
-        guard prefs.notifications else { return }
-        let items = [("changes", "Изменилось расписание", schedule), ("grades", "Новые оценки", grades), ("tasks", "Новые задания", homework)]
-        for item in items where item.2 > 0 {
+    static func test() async {
+        guard await request() else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "eekrDnevnik"
+        content.body = "Проверка уведомлений"
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "eekr-test", content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)))
+    }
+    static func events(_ events: [AcademicEvent], _ prefs: Preferences, clock: StudyClock) async {
+        guard prefs.notifications, !prefs.quiet, prefs.allowsDay(Date(), clock: clock) else { return }
+        let current = revision
+        var items = events.filter { prefs.allowsNotice($0) && !($0.title == "Приближается срок задания" && prefs.allowsNotice("homework", category: .homework)) }
+        let grades = items.filter { $0.category == .grades }
+        if prefs.groupGradeNotifications == true && grades.count > 1 {
+            items.removeAll { $0.category == .grades }
+            items.append(AcademicEvent(id: "digest-" + grades[0].id, category: .grades, objectId: "",
+                                       title: "Изменения оценок", detail: "Записей: \(grades.count)", detected: grades[0].detected))
+        }
+        let quietEnd = NotificationEngine.quietEnd(now: Date(), clock: clock, start: prefs.quietStart, end: prefs.quietEnd)
+        if let quietEnd, !prefs.allowsDay(quietEnd, clock: clock) { return }
+        for event in items {
+            guard current == revision else { return }
             let content = UNMutableNotificationContent()
-            content.title = item.1
-            content.body = "Записей: \(item.2)"
-            content.sound = prefs.quiet ? nil : .default
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: item.0, content: content, trigger: nil))
+            content.title = event.title
+            content.body = prefs.redact(event.category) ? "Открой eekrDnevnik для подробностей" : event.detail
+            content.sound = prefs.noticeSound == false ? nil : .default
+            content.threadIdentifier = event.category.rawValue
+            content.userInfo = ["eventId": event.id]
+            let trigger = quietEnd.map { UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0.timeIntervalSinceNow), repeats: false) }
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "event-" + event.id, content: content, trigger: trigger))
         }
     }
+
 }
 
 enum BackgroundSync {
     static var identifier: String { (Bundle.main.bundleIdentifier ?? "com.eekrob.eekrdnevnik") + ".refresh" }
-    static func plan() {
+    @MainActor static func plan() {
+        let mode = DnevnikStore.shared.prefs.syncMode ?? .automatic
+        guard mode != .manual && mode != .foreground, DnevnikStore.shared.account != nil else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+            return
+        }
         let request = BGAppRefreshTaskRequest(identifier: identifier)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: (mode == .economy ? 120 : 30) * 60)
         try? BGTaskScheduler.shared.submit(request)
     }
 }
@@ -108,21 +187,51 @@ enum DeviceProtection {
 
 @MainActor enum CalendarExport {
     static func save(_ lesson: Lesson, _ clock: StudyClock) async throws {
-        guard !lesson.cancelled, let start = lesson.startAt(clock), let end = lesson.endAt(clock), start < end else { throw CalendarError.time }
+        _ = try await save([lesson], clock)
+    }
+
+    static func save(_ lessons: [Lesson], _ clock: StudyClock) async throws -> Int {
+        let eligible = lessons.compactMap { lesson -> (Lesson, Date, Date)? in
+            guard !lesson.cancelled, let start = lesson.startAt(clock), let end = lesson.endAt(clock), start < end else { return nil }
+            return (lesson, start, end)
+        }
+        guard !eligible.isEmpty else { throw CalendarError.time }
         let store = EKEventStore()
         guard try await store.requestWriteOnlyAccessToEvents(), let calendar = store.defaultCalendarForNewEvents else { throw CalendarError.access }
-        let event = EKEvent(eventStore: store)
-        event.title = lesson.name
-        event.location = lesson.room
-        event.startDate = start
-        event.endDate = end
-        event.calendar = calendar
-        try store.save(event, span: .thisEvent)
+        var unique = Set<String>()
+        for (lesson, start, end) in eligible where unique.insert(lesson.id + "|" + lesson.date).inserted {
+            let event = EKEvent(eventStore: store)
+            event.title = lesson.name
+            event.location = lesson.room
+            event.startDate = start
+            event.endDate = end
+            event.timeZone = clock.zone
+            event.calendar = calendar
+            try store.save(event, span: .thisEvent, commit: false)
+        }
+        try store.commit()
+        return unique.count
     }
     enum CalendarError: LocalizedError {
         case time, access
         var errorDescription: String? {
             self == .time ? "Время занятия не указано" : "Календарь не разрешил сохранить событие"
+        }
+    }
+}
+
+enum NetworkStatus {
+    static func wifi() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+            var completed = false
+            monitor.pathUpdateHandler = { path in
+                guard !completed else { return }
+                completed = true
+                monitor.cancel()
+                continuation.resume(returning: path.status == .satisfied)
+            }
+            monitor.start(queue: DispatchQueue(label: "eekr.network"))
         }
     }
 }

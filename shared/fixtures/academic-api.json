@@ -1,0 +1,10 @@
+{
+  "users/me":{"id_str":"123","personId_str":"456","shortName":"Тест"},
+  "users/me/edu-groups":{"data":[76543210000000001]},
+  "users/me/schools":["76543210000000002"],
+  "edu-groups?eduGroups=76543210000000001":[{"id_str":"76543210000000001","name":"ИС-11","schoolId_str":"76543210000000002","type":"Group"}],
+  "schools?schools=76543210000000002":[{"id_str":"76543210000000002","name":"Колледж","timeZone":6}],
+  "persons/456/edu-groups/76543210000000001/marks/2026-09-01/2026-09-07T23:59:59":[{"id_str":"501","lesson_str":"601","person_str":"456","value":"4+","textValue":"4+","type":"Mark5","number":1,"date":"2026-09-07T14:30:00","workType":701}],
+  "edu-groups/76543210000000001/lessons/2026-09-01/2026-09-07T23:59:59":[{"id_str":"601","date":"2026-09-05T00:00:00","number":1,"subject":{"id_str":"801","name":"Физика"}}],
+  "work-types/76543210000000002":[{"id_str":"701","title":"Практическая работа","weight":2}]
+}

@@ -1,14 +1,22 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main @MainActor struct DnevnikApp: App {
+    @UIApplicationDelegateAdaptor(NotificationDelegate.self) private var notificationDelegate
     @StateObject private var store = DnevnikStore.shared
+    @StateObject private var login = LoginBrowser()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootScreen(store: store)
+                .environmentObject(login)
                 .onOpenURL { url in
+                    if url.scheme == "eekrdnevnik", url.host == "oauth", url.path == "/callback" {
+                        login.finish(url, store: store)
+                        return
+                    }
                     guard url.scheme == "eekrdnevnik", url.host == "open" else { return }
                     let route = url.lastPathComponent
                     if route == "refresh" { Task { await store.refresh(force: true) } }
@@ -18,15 +26,17 @@ import UIKit
                     if phase == .active {
                         Task {
                             await store.refresh()
-                            await LiveController.update(store.data, store.prefs.clock)
+                            store.checkDeadlines()
+                            await store.checkReleaseIfNeeded()
                         }
                     }
                     if phase == .background { BackgroundSync.plan() }
                 }
         }
         .backgroundTask(.appRefresh(BackgroundSync.identifier)) {
-            BackgroundSync.plan()
-            await store.refresh()
+            await BackgroundSync.plan()
+            await store.refresh(background: true)
+            await store.checkDeadlines()
         }
     }
 }
@@ -61,13 +71,11 @@ struct RootScreen: View {
     @State private var unlocked = false
     @State private var asking = false
     @State private var searching = false
+    @State private var showEvents = false
 
     private var scheme: ColorScheme? {
-        switch store.prefs.theme {
-        case "System": nil
-        case "eekr Light": .light
-        default: .dark
-        }
+        guard store.prefs.theme != "System" else { return nil }
+        return EekrPalette.usesLightAppearance(store.prefs.theme) ? .light : .dark
     }
     private var palette: EekrPalette { EekrPalette(store.prefs, light: (scheme ?? systemTheme) == .light) }
 
@@ -95,6 +103,10 @@ struct RootScreen: View {
                             Spacer(minLength: 6)
                             Button { searching = true } label: { Image(systemName: "magnifyingglass") }
                                 .buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Поиск")
+                            Button { store.focusedEvent = nil; showEvents = true } label: {
+                                let unread = (store.data.events ?? []).filter { !$0.read && !$0.archived }.count
+                                Label(unread > 0 ? String(unread) : "", systemImage: "bell").labelStyle(.titleAndIcon)
+                            }.buttonStyle(EekrIconButtonStyle()).accessibilityLabel("Учебные события")
                             if store.demo || store.manual {
                                 EekrCaption(store.demo ? "Демонстрация" : "Ручной режим", tone: palette.accent)
                             } else {
@@ -126,6 +138,7 @@ struct RootScreen: View {
                     }
                     .background(palette.background)
                 }
+                .id(store.account?.cacheKey ?? store.mode)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -136,7 +149,17 @@ struct RootScreen: View {
         .tint(palette.accent)
         .preferredColorScheme(scheme)
         .sheet(isPresented: $searching) { GlobalSearchScreen(store: store) }
-        .onChange(of: phase) { _, value in if value == .background { unlocked = false } }
+        .sheet(isPresented: $showEvents, onDismiss: { store.focusedEvent = nil }) { EventsScreen(store: store, initialEvent: store.focusedEvent) }
+        .onChange(of: store.focusedEvent, initial: true) { _, value in
+            if value != nil && (!store.prefs.biometric || unlocked) { showEvents = true }
+        }
+        .onChange(of: unlocked) { _, value in if value && store.focusedEvent != nil { showEvents = true } }
+        .overlay {
+            if phase != .active && store.prefs.biometric {
+                palette.background.ignoresSafeArea().overlay(Image(systemName: "lock.shield").font(.largeTitle))
+            }
+        }
+        .onChange(of: phase) { _, value in if value == .background { unlocked = false; if store.prefs.biometric { showEvents = false; searching = false } } }
     }
 
     @ViewBuilder
@@ -147,7 +170,7 @@ struct RootScreen: View {
         case "homework": HomeworkScreen(store: store)
         case "settings": SettingsScreen(store: store, unlocked: $unlocked)
         case "changes": ChangesScreen(changes: store.data.changes)
-        default: Dashboard(store: store)
+        default: Dashboard(store: store).environment(\.eekr, EekrPalette(store.prefs, light: (scheme ?? systemTheme) == .light, dashboard: true))
         }
     }
 
@@ -180,7 +203,7 @@ struct RootScreen: View {
                         ChangesScreen(changes: store.data.changes)
                     }
                 } else {
-                    Dashboard(store: store)
+                    Dashboard(store: store).environment(\.eekr, EekrPalette(store.prefs, light: (scheme ?? systemTheme) == .light, dashboard: true))
                 }
             }
             Tab(AppTab.schedule.label, systemImage: AppTab.schedule.icon, value: AppTab.schedule.rawValue) {
@@ -244,17 +267,15 @@ struct ScreenPages<Content: View>: View {
 
 struct WelcomeScreen: View {
     @ObservedObject var store: DnevnikStore
-    @State private var connect = false
     var body: some View {
         ScreenPages {
             Text("eekrDnevnik").font(EekrType.brand(27, .title)).padding(.top, 26)
             EekrCard(glass: true) {
                 Text("Твой учебный день").font(EekrType.brand(21))
                 Text("Расписание, отмены, оценки и задания. Неофициальный клиент Дневник.ру.")
-                Text("Виджеты и команды Siri работают с локальными данными. Часовой пояс и уведомления можно настроить после входа.")
-                Button("Подключить Дневник.ру") { connect.toggle() }.buttonStyle(EekrButtonStyle(emphasized: true))
+                Text("Команды Siri работают с локальными данными. Часовой пояс и уведомления можно настроить после входа.")
             }
-            if connect { ConnectCard(store: store) }
+            ConnectCard(store: store)
             ForEach(store.accounts) { account in
                 Button(account.name) { store.choose(account.id); Task { await store.refresh() } }.buttonStyle(EekrButtonStyle())
             }
@@ -266,38 +287,39 @@ struct WelcomeScreen: View {
 
 struct ConnectCard: View {
     @ObservedObject var store: DnevnikStore
-    @StateObject private var browser = LoginBrowser()
-    @State private var input = ""
-    @State private var client = ""
-    @State private var error = ""
+    @EnvironmentObject private var browser: LoginBrowser
     @Environment(\.eekr) private var palette
+    @State private var input = ""
+    @State private var client = OAuth.clientID
+    @State private var manual = false
+    @State private var error = ""
+
     var body: some View {
         EekrCard {
-            Text("Вход").font(EekrType.brand(14))
-            Text("Вставь токен или полный адрес, полученный в браузере после подтверждения доступа.")
-            EekrField(label: "Access Token или OAuth-ссылка", value: $input, secure: true)
-            Button("Проверить и сохранить") {
-                guard let token = OAuth.token(input) else { error = "Проверь формат ссылки или токена"; return }
+            Button("Войти через Дневник.ру") {
                 error = ""
-                input = ""
-                Task { await store.connect(token) }
+                browser.start(OAuth.clientID, store: store)
             }
             .buttonStyle(EekrButtonStyle(emphasized: true))
-            .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
-            EekrField(label: "Client ID зарегистрированной интеграции", value: $client)
-                .autocorrectionDisabled().textInputAutocapitalization(.never)
-            Button("Открыть авторизацию в браузере") {
-                error = ""
-                if !browser.start(client, completion: { token in
-                    if let token { Task { await store.connect(token) } }
-                    else { error = "Авторизация завершилась без токена" }
-                }) { error = "Проверь Client ID и доступность браузера" }
+            .disabled(store.busy || browser.active)
+            DisclosureGroup("Ручной вход", isExpanded: $manual) {
+                EekrField(label: "Client ID", value: $client)
+                    .autocorrectionDisabled().textInputAutocapitalization(.never)
+                if let url = OAuth.authorizationURL(client: client) {
+                    Link("Открыть получение токена", destination: url).buttonStyle(EekrButtonStyle())
+                }
+                EekrCaption("После выдачи доступа скопируй полный адрес из браузера и вставь сюда.")
+                EekrField(label: "Ссылка с токеном или токен", value: $input, secure: true)
+                Button("Проверить и войти") {
+                    guard let token = OAuth.token(input) else { error = "Проверь формат ссылки или токена"; return }
+                    error = ""
+                    Task { await browser.submit(token, store: store) }
+                }
+                .buttonStyle(EekrButtonStyle())
+                .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy)
             }
-            .buttonStyle(EekrButtonStyle())
-            .disabled(client.isEmpty || store.busy)
-            EekrCaption("Для возврата в приложение укажи eekrdnevnik://oauth/callback у провайдера. Разрешения CommonInfo и EducationalInfo.")
             if store.busy { ProgressView("Проверяем доступ") }
-            let message = error.isEmpty ? store.status : error
+            let message = error.isEmpty ? (browser.message.isEmpty ? store.status : browser.message) : error
             if !message.isEmpty { EekrCaption(message, tone: palette.error) }
         }
     }
@@ -306,9 +328,10 @@ struct ConnectCard: View {
 struct Dashboard: View {
     @ObservedObject var store: DnevnikStore
     @Environment(\.eekr) private var palette
+    @State private var showEvents = false
     var body: some View {
         let snapshot = store.data
-        let clock = store.prefs.clock
+        let clock = store.clock
         ScreenPages {
             EekrCaption(Date().formatted(.dateTime.weekday(.wide).day().month(.wide).locale(Locale(identifier: "ru_RU")).timeZoneFor(clock.zone)))
             Text("Главная").font(EekrType.brand(24, .title))
@@ -338,12 +361,13 @@ struct Dashboard: View {
                             Button("История изменений") { store.route = "changes" }.buttonStyle(EekrButtonStyle())
                         }
                     }
-                case "grades":
-                    if !snapshot.grades.isEmpty {
-                        EekrCard {
-                            Text("Последние оценки").font(EekrType.brand(14))
-                            if let score = average(snapshot.grades) { EekrCaption("Средний балл · \(formattedAverage(score))", tone: palette.accent) }
-                            ForEach(Array(snapshot.grades.prefix(3))) { EekrCaption("\($0.subject) · \($0.value)") }
+                case "grades": GradeCarousel(store: store)
+                case "events": EventPreview(store: store) { showEvents = true }
+                case "sync":
+                    EekrCard {
+                        Text("Синхронизация").font(EekrType.brand(14))
+                        ForEach(SyncSection.allCases, id: \.self) { section in
+                            EekrCaption(section.label + " · " + (snapshot.section(section).status.map { String($0) } ?? "—"))
                         }
                     }
                 case "homework":
@@ -353,23 +377,24 @@ struct Dashboard: View {
                             ForEach(Array(snapshot.tasks.filter { !snapshot.done.contains($0.id) }.prefix(3))) { EekrCaption("\($0.subject) · \($0.date)") }
                         }
                     }
-                default: EmptyView()
+                default: ExtraDashboardBlock(store: store, key: block)
                 }
             }
             EekrCaption(store.demo ? "Демонстрационные данные" : store.manual ? "Локальное расписание" :
                 snapshot.lastSync == 0 ? "Синхронизация ещё не выполнена" :
                 (store.offline ? "Кэш · " : "Обновлено · ") + Date(timeIntervalSince1970: Double(snapshot.lastSync) / 1000)
                 .formatted(.dateTime.day().month().hour().minute().locale(Locale(identifier: "ru_RU")).timeZoneFor(clock.zone)))
-        }
+        }.sheet(isPresented: $showEvents) { EventsScreen(store: store) }
     }
     private func live(_ data: Snapshot, _ clock: StudyClock) -> some View {
         TimelineView(.periodic(from: Date(), by: 1)) { timeline in
             let day = dayState(data.lessons, timeline.date, clock)
+            let known = store.account == nil || data.weeks[clock.monday(clock.day(timeline.date))] != nil
             let focus = day.current ?? day.next
             EekrCard(glass: true) {
-                EekrCaption(day.state, tone: palette.accent)
+                EekrCaption(known ? day.state : "Расписание не загружено", tone: known ? palette.accent : palette.warning)
                 Text(focus?.name ?? day.nextDay.map { "Следующий учебный день · \($0.date)" } ??
-                     (store.account != nil && data.lastSync == 0 ? "Ожидаем расписание" : "Свободное время"))
+                     (!known ? "Ожидаем расписание" : "Свободное время"))
                     .font(EekrType.brand(23, .title2))
                 if let focus { EekrCaption("№\(focus.number) · \(focus.details)") }
                 if let target = day.target, target > timeline.date {
@@ -392,5 +417,21 @@ extension Date.FormatStyle {
         var value = self
         value.timeZone = zone
         return value
+    }
+}
+
+
+final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = response.notification.request.content.userInfo["eventId"] as? String
+        Task { @MainActor in
+            if let id { DnevnikStore.shared.focusedEvent = id }
+        }
+        completionHandler()
     }
 }

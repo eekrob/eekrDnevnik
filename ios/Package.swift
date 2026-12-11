@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v12), .iOS(.v17)],
     products: [.library(name: "DnevnikCore", targets: ["DnevnikCore"])],
     targets: [
-        .target(name: "DnevnikCore", path: "Sources/Core", exclude: ["WidgetSnapshot.swift"]),
+        .target(name: "DnevnikCore", path: "Sources/Core"),
         .testTarget(name: "CoreTests", dependencies: ["DnevnikCore"], path: "Tests")
     ]
 )

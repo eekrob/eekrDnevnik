@@ -2,6 +2,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: ['release/v*']
   workflow_dispatch:
     inputs:
       tag:
@@ -11,7 +12,7 @@ on:
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/heads/release/') }}
 
 jobs:
   metadata:
@@ -21,14 +22,33 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
+      android_version_code: ${{ steps.version.outputs.android_version_code }}
+      source_ref: ${{ steps.version.outputs.source_ref }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - id: version
         env:
           EEKR_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          EEKR_TAG="${EEKR_TAG#release/}"
           [[ "$EEKR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if [[ "$GITHUB_REF" == "refs/heads/release/$EEKR_TAG" && "$GITHUB_EVENT_NAME" == push ]]; then
+            source_ref="$(git rev-parse HEAD)"
+            if git show-ref --verify --quiet "refs/tags/$EEKR_TAG"; then
+              [[ "$(git rev-parse "refs/tags/$EEKR_TAG^{commit}")" == "$source_ref" ]] || exit 1
+            fi
+          else
+            source_ref="$(git rev-parse --verify "refs/tags/$EEKR_TAG^{commit}")" || exit 1
+          fi
+          echo "source_ref=$source_ref" >> "$GITHUB_OUTPUT"
           echo "tag=$EEKR_TAG" >> "$GITHUB_OUTPUT"
           echo "version=${EEKR_TAG#v}" >> "$GITHUB_OUTPUT"
+          IFS=. read -r major minor patch <<<"${EEKR_TAG#v}"
+          (( 10#$major <= 2099 && 10#$minor <= 999 && 10#$patch <= 999 ))
+          android_version_code=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))
+          echo "android_version_code=$android_version_code" >> "$GITHUB_OUTPUT"
   android:
     needs: metadata
     permissions:
@@ -36,6 +56,8 @@ jobs:
     uses: ./.github/workflows/android.yml
     with:
       version: ${{ needs.metadata.outputs.version }}
+      version_code: ${{ needs.metadata.outputs.android_version_code }}
+      source_ref: ${{ needs.metadata.outputs.source_ref }}
     secrets: inherit
   ios:
     needs: metadata
@@ -44,21 +66,22 @@ jobs:
     uses: ./.github/workflows/ios.yml
     with:
       version: ${{ needs.metadata.outputs.version }}
+      source_ref: ${{ needs.metadata.outputs.source_ref }}
     secrets: inherit
   publish:
     needs: [metadata, android, ios]
-    if: ${{ always() && needs.metadata.result == 'success' && needs.android.result == 'success' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.metadata.outputs.source_ref }}
       - uses: actions/download-artifact@v4
         with:
           name: eekrDnevnik-Android
-          path: out/release
+          path: out/android-release
       - uses: actions/download-artifact@v4
-        if: ${{ needs.ios.result == 'success' }}
         with:
           name: eekrDnevnik-iOS
           path: out/ios-release
@@ -66,33 +89,49 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EEKR_TAG: ${{ needs.metadata.outputs.tag }}
-          IOS_RESULT: ${{ needs.ios.result }}
+          EEKR_SOURCE: ${{ needs.metadata.outputs.source_ref }}
         run: |
           set -euo pipefail
           flags=()
-          if [[ -f out/ios-release/eekrDnevnik.ipa ]]; then
-            cp out/ios-release/eekrDnevnik.ipa out/release/
-            ios='подписанный IPA. Совместимость установки зависит от профиля Apple.'
-          elif [[ "$IOS_RESULT" == success ]]; then
-            ios='неподписанный пакет доступен в Actions и требует подписи.'
-            flags+=(--prerelease)
-          else
-            ios='сборка iOS не завершилась успешно.'
-            flags+=(--prerelease)
+          prerelease=false
+          if [[ "$EEKR_TAG" == v0.2.0 ]]; then prerelease=true; fi
+          source_ref="$EEKR_SOURCE"
+          if [[ "$GITHUB_REF" == "refs/heads/release/$EEKR_TAG" && "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)" == "$source_ref" ]]
           fi
-          if [[ -f out/release/eekrDnevnik.apk ]]; then
-            android='APK и AAB подписаны ключом релиза.'
-          else
-            rm out/release/eekrDnevnik-unsigned.apk
-            android='debug APK подписан временным ключом CI, AAB требует подписи.'
-            flags+=(--prerelease)
+          if gh release view "$EEKR_TAG" --json tagName >/dev/null 2>&1; then
+            echo "Release already published"
+            exit 0
           fi
-          (
-            cd out/release
-            for artifact in *; do test -s "$artifact"; unzip -tq "$artifact" >/dev/null; done
-            sha256sum * > SHA256SUMS.txt
-          )
-          cp CHANGELOG.md out/release-notes.md
-          printf '\n## Подпись и установка\n\n- Android — %s\n- iOS — %s\n' "$android" "$ios" >> out/release-notes.md
-          gh release create "$EEKR_TAG" out/release/* --target "$GITHUB_SHA" --title "eekrDnevnik $EEKR_TAG" \
-            --notes-file out/release-notes.md "${flags[@]}"
+          if git ls-remote --exit-code origin "refs/tags/$EEKR_TAG" >/dev/null; then
+            git fetch --no-tags origin "refs/tags/$EEKR_TAG"
+            [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$source_ref" ]]
+            flags+=(--verify-tag)
+          fi
+          if [[ -s out/ios-release/eekrDnevnik.ipa ]]; then
+            ios_package=out/ios-release/eekrDnevnik.ipa
+            ios='Подписанный IPA устанавливается на устройства, разрешённые профилем Apple.'
+          else
+            ios_package=out/ios-release/eekrDnevnik-unsigned.ipa
+            ios='IPA не подписан: нужна самостоятельная подпись основного приложения или совместимый LiveContainer.'
+            prerelease=true
+          fi
+          if [[ -s out/android-release/eekrDnevnik.apk ]]; then
+            android_package=out/android-release/eekrDnevnik.apk
+            android='APK подписан ключом релиза.'
+          else
+            android_package=out/android-release/eekrDnevnik-debug.apk
+            android='APK подписан ключом тестовой сборки. Для обновления уже установленной версии Android требует тот же ключ.'
+            prerelease=true
+          fi
+          if $prerelease; then flags+=(--prerelease); fi
+          for package in "$android_package" "$ios_package"; do
+            test -s "$package"
+            unzip -tq "$package" >/dev/null
+          done
+          awk -v heading="## $EEKR_TAG" '$0 == heading { section = 1; next } section && /^## / { exit } section' CHANGELOG.md > out/release-notes.md
+          printf '\n## Установка\n\n- Android. %s\n- iOS. %s\n\n[Установка и вход](https://github.com/eekrob/eekrDnevnik/blob/%s/docs/INSTALL.md)\n' "$android" "$ios" "$source_ref" >> out/release-notes.md
+          title="eekrDnevnik $EEKR_TAG"
+          if [[ "$EEKR_TAG" == v0.2.0 ]]; then title="$title — Academic & Liquid Glass Update"; fi
+          gh release create "$EEKR_TAG" "$android_package" "$ios_package" --target "$source_ref" \
+            --title "$title" --notes-file out/release-notes.md "${flags[@]}"

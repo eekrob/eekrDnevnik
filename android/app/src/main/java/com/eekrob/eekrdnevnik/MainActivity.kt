@@ -1,6 +1,9 @@
 package com.eekrob.eekrdnevnik
 
 import android.Manifest
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import android.app.DatePickerDialog
 import android.content.Intent
 import android.net.Uri
@@ -14,6 +17,9 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,8 +32,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -50,11 +59,12 @@ class MainActivity : FragmentActivity() {
     private val route = MutableStateFlow("home")
     private val unlocked = MutableStateFlow(false)
     private val authorizeNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    private var oauthState: String? = null
+    private val oauth by lazy { getSharedPreferences("oauth-request", MODE_PRIVATE) }
+    private val loginMessage = MutableStateFlow("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        oauthState = savedInstanceState?.getString("oauthState")
+        route.value = savedInstanceState?.getString("screenRoute") ?: "home"
         enableEdgeToEdge(SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
         Shortcuts.install(this)
@@ -62,6 +72,10 @@ class MainActivity : FragmentActivity() {
             val state by dnevnik.state.collectAsStateWithLifecycle()
             val tab by route.collectAsStateWithLifecycle()
             val access by unlocked.collectAsStateWithLifecycle()
+            LaunchedEffect(state.prefs.biometric) {
+                if (state.prefs.biometric) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
             EekrTheme(state.prefs) {
                 Surface(Modifier.fillMaxSize(), color = Eekr.current.background) {
                     when {
@@ -72,21 +86,21 @@ class MainActivity : FragmentActivity() {
                             EekrButton("Разблокировать", primary = true) { askBiometric { unlocked.value = true } }
                         }
                         !state.linked -> Welcome(state)
-                        else -> Shell(state, tab)
+                        else -> key(state.account?.cacheKey ?: if (state.demo) "demo" else "manual") { Shell(state, tab) }
                     }
                 }
             }
         }
-        if (savedInstanceState == null) routeIntent(intent)
+        if (savedInstanceState == null || intent?.data?.host == "oauth") routeIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
-        lifecycleScope.launch { dnevnik.state.first { it.ready }; dnevnik.refresh() }
+        lifecycleScope.launch { dnevnik.state.first { it.ready }; dnevnik.refresh(); dnevnik.checkDeadlines(); checkReleaseIfNeeded(this@MainActivity) }
     }
     override fun onStop() { super.onStop(); if (!isChangingConfigurations) unlocked.value = false }
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putString("oauthState", oauthState)
+        outState.putString("screenRoute", route.value)
         super.onSaveInstanceState(outState)
     }
 
@@ -96,29 +110,42 @@ class MainActivity : FragmentActivity() {
         val data = intent?.data ?: return
         if (data.scheme != "eekrdnevnik") return
         if (data.host == "open") {
-            route.value = data.lastPathSegment?.takeIf { id -> destinations.any { it.id == id } || id == "changes" } ?: "home"
-        } else if (data.host == "oauth") {
-            val expected = oauthState ?: return
-            oauthState = null
-            OAuth.token(data.toString(), expected)?.let { token -> lifecycleScope.launch {
-                dnevnik.connect(token)
-                dnevnik.refresh(force = true)
-            } }
+            route.value = if (data.pathSegments.firstOrNull() == "events") "events" + (data.pathSegments.getOrNull(1)?.let { "/$it" } ?: "")
+                else data.lastPathSegment?.takeIf { id -> destinations.any { it.id == id } || id == "changes" } ?: "home"
+        } else if (data.host == "oauth" && data.path == "/callback") {
             setIntent(Intent(this, MainActivity::class.java))
+            val expected = oauth.getString("state", null)
+            val age = System.currentTimeMillis() - oauth.getLong("created", 0L)
+            val token = expected?.takeIf { age in 0..900_000L }?.let { OAuth.token(data.toString(), it) }
+            if (token == null) {
+                loginMessage.value = "Дневник.ру не вернул токен для этой попытки. Попробуй ещё раз или используй ручной вход."
+                return
+            }
+            oauth.edit().clear().apply()
+            submitLogin(token)
         }
     }
 
-    private fun startOAuth(clientId: String): Boolean {
-        if (!clientId.matches(Regex("[A-Za-z0-9._-]{6,128}"))) return false
+    private fun startOAuth() {
         val state = UUID.randomUUID().toString()
-        val url = Uri.parse("https://login.dnevnik.ru/oauth2").buildUpon()
-            .appendQueryParameter("response_type", "token")
-            .appendQueryParameter("client_id", clientId)
-            .appendQueryParameter("scope", "CommonInfo,EducationalInfo")
-            .appendQueryParameter("redirect_uri", "eekrdnevnik://oauth/callback")
-            .appendQueryParameter("state", state).build()
-        oauthState = state
-        return runCatching { CustomTabsIntent.Builder().build().launchUrl(this, url); true }.getOrElse { oauthState = null; false }
+        val url = OAuth.authorizationUrl(state = state) ?: return
+        loginMessage.value = ""
+        oauth.edit().putString("state", state).putLong("created", System.currentTimeMillis()).apply()
+        runCatching { CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url)) }.onFailure {
+            oauth.edit().clear().apply()
+            loginMessage.value = "Не удалось открыть вход. Попробуй ручной вход."
+        }
+    }
+
+    private fun submitLogin(token: String) {
+        loginMessage.value = ""
+        lifecycleScope.launch {
+            dnevnik.state.first { it.ready }
+            if (dnevnik.connect(token)) {
+                route.value = "home"
+                dnevnik.refresh(force = true)
+            }
+        }
     }
 
     private fun askBiometric(onSuccess: () -> Unit) {
@@ -135,22 +162,18 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable private fun Welcome(state: AppState) {
-        var stage by remember { mutableIntStateOf(0) }
         fun choose(id: String) = lifecycleScope.launch { dnevnik.activate(id) }
         LazyColumn(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 22.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(top = 32.dp, bottom = 24.dp)) {
             item { Text("eekrDnevnik", fontFamily = EekrBrand.current, fontSize = 27.sp, color = Eekr.current.text) }
             item {
                 EekrCard(glass = true) {
-                    Text(if (stage == 0) "Твой учебный день" else "Подключение Дневник.ру", style = MaterialTheme.typography.titleLarge)
+                    Text("Твой учебный день", style = MaterialTheme.typography.titleLarge)
                     Text("Расписание, отмены, оценки и задания. Неофициальный клиент Дневник.ру.")
-                    if (stage == 0) {
-                        Text("Виджеты читают локальные данные. Часовой пояс, уведомления и оформление можно настроить после входа.")
-                        EekrButton("Подключить Дневник.ру", primary = true) { stage = 1 }
-                    }
+                    Text("Виджеты читают локальные данные. Часовой пояс, уведомления и оформление можно настроить после входа.")
                 }
             }
-            if (stage == 1) item { ConnectCard(state) }
+            item { ConnectCard(state) }
             if (state.accounts.isNotEmpty()) items(state.accounts) { account -> EekrButton(account.name) { choose(account.id) } }
             item { EekrButton("Демонстрация") { choose("demo") } }
             item { EekrButton("Ручное расписание") { choose("manual") } }
@@ -159,39 +182,60 @@ class MainActivity : FragmentActivity() {
 
     @Composable private fun ConnectCard(state: AppState) {
         var supplied by remember { mutableStateOf("") }
-        var clientId by remember { mutableStateOf("") }
+        var clientId by rememberSaveable { mutableStateOf(OAuth.CLIENT_ID) }
+        var manual by rememberSaveable { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
+        val browserMessage by loginMessage.collectAsStateWithLifecycle()
         EekrCard {
-            Text("Вход", style = MaterialTheme.typography.titleMedium)
-            Text("Вставь токен или полный адрес, полученный в браузере после подтверждения доступа.")
-            EekrField(supplied, { supplied = it }, "Access Token или OAuth-ссылка", secure = true)
-            EekrButton("Проверить и сохранить", primary = true, enabled = supplied.isNotBlank() && !state.busy) {
-                val token = OAuth.token(supplied)
-                if (token == null) error = "Проверь формат ссылки или токена"
-                else {
-                    error = ""
-                    supplied = ""
-                    lifecycleScope.launch { dnevnik.connect(token); dnevnik.refresh(force = true) }
+            EekrButton("Войти через Дневник.ру", primary = true, enabled = !state.busy) {
+                error = ""
+                startOAuth()
+            }
+            EekrButton(if (manual) "Свернуть ручной вход" else "Ручной вход") { manual = !manual }
+            if (manual) {
+                EekrField(clientId, { clientId = it.trim() }, "Client ID")
+                val url = OAuth.authorizationUrl(clientId)
+                EekrButton("Открыть получение токена", enabled = url != null && !state.busy) {
+                    if (url != null) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        .onFailure { error = "Не удалось открыть браузер" }
+                }
+                Caption("После выдачи доступа скопируй полный адрес из браузера и вставь сюда.")
+                EekrField(supplied, { supplied = it }, "Ссылка с токеном или токен", secure = true)
+                EekrButton("Проверить и войти", enabled = supplied.isNotBlank() && !state.busy) {
+                    val token = OAuth.token(supplied)
+                    if (token == null) error = "Проверь формат ссылки или токена"
+                    else { error = ""; submitLogin(token) }
                 }
             }
-            EekrField(clientId, { clientId = it.trim() }, "Client ID зарегистрированной интеграции")
-            EekrButton("Открыть авторизацию в браузере", enabled = clientId.isNotBlank() && !state.busy) {
-                if (!startOAuth(clientId)) error = "Проверь Client ID и доступность браузера"
-            }
-            Caption("Для возврата в приложение укажи eekrdnevnik://oauth/callback у провайдера. Разрешения CommonInfo и EducationalInfo.")
-            val message = error.ifBlank { state.status }
+            if (state.busy) Caption("Проверяем доступ")
+            val message = error.ifBlank { browserMessage.ifBlank { state.status } }
             if (message.isNotBlank()) Caption(message, Eekr.current.error)
         }
     }
 
     @Composable private fun Shell(state: AppState, page: String) {
         val p = Eekr.current
+        val backdrop = rememberLayerBackdrop()
+        val level = LocalGlassLevel.current
+        val holder = rememberSaveableStateHolder()
+        val denseNav = LocalConfiguration.current.screenHeightDp < 400
+        val narrowHeader = LocalConfiguration.current.screenWidthDp < 380
         var searching by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = p.inset.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("eekrDnevnik", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            val headerEffect = glassSurface(androidx.compose.foundation.shape.RoundedCornerShape(20.dp), state.prefs.glassHeader)
+            Row(Modifier.fillMaxWidth().then(headerEffect).padding(horizontal = p.inset.dp, vertical = if (denseNav) 2.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("eekrDnevnik", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    fontSize = if (narrowHeader) 15.sp else MaterialTheme.typography.titleMedium.fontSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "Поиск", tint = p.accent) }
-                if (state.demo || state.manual) Caption(if (state.demo) "Демонстрация" else "Ручной режим", p.accent)
+                IconButton(onClick = { route.value = "events" }) {
+                    BadgedBox(badge = { val unread = state.data.events.count { !it.read && !it.archived }; if (unread > 0) Badge { Text(unread.coerceAtMost(99).toString()) } }) {
+                        Icon(Icons.Outlined.Notifications, "Учебные события", tint = p.accent)
+                    }
+                }
+                if (state.demo || state.manual) {
+                    if (narrowHeader) Caption(if (state.demo) "Демо" else "Локально", p.accent)
+                    else Caption(if (state.demo) "Демонстрация" else "Ручной режим", p.accent)
+                }
                 else IconButton(onClick = { lifecycleScope.launch { dnevnik.refresh(force = true) } }, enabled = !state.busy) {
                     Icon(Icons.Outlined.Refresh, "Обновить", tint = p.accent)
                 }
@@ -199,38 +243,42 @@ class MainActivity : FragmentActivity() {
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.accent)
             if (state.status.isNotBlank()) Text(state.status, Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
                 color = if (state.offline) p.warning else p.error, style = MaterialTheme.typography.bodySmall)
-            Box(Modifier.weight(1f)) {
-                when (page) {
-                    "schedule" -> ScheduleScreen(state)
-                    "grades" -> GradesScreen(state)
-                    "homework" -> HomeworkScreen(state)
-                    "settings" -> SettingsScreen(state)
-                    "changes" -> ChangesScreen(state.data.changes)
-                    else -> Dashboard(state)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val captured = if (level == GlassLevel.REFRACTION || level == GlassLevel.BLUR) Modifier.layerBackdrop(backdrop) else Modifier
+                Box(Modifier.fillMaxSize().then(captured).background(p.background)) {
+                    CompositionLocalProvider(LocalNavSpace provides if (denseNav) 66.dp else 90.dp) {
+                        holder.SaveableStateProvider(if (page.startsWith("events")) "events" else page) {
+                            when (page) {
+                                "schedule" -> ScheduleScreen(state)
+                                "grades" -> GradesScreen(state)
+                                "homework" -> HomeworkScreen(state)
+                                "settings" -> SettingsScreen(state)
+                                "changes" -> ChangesScreen(state.data.changes)
+                                else -> if (page.startsWith("events")) EventCenter(state, page.substringAfter("/", "").ifBlank { null }) { route.value = it } else {
+                                    val density = when (state.prefs.dashboardDensity) {
+                                        "compact" -> p.copy(spacing = 8, inset = 12)
+                                        "standard" -> p.copy(spacing = 12, inset = 18)
+                                        "expanded" -> p.copy(spacing = 18, inset = 22)
+                                        else -> p
+                                    }
+                                    CompositionLocalProvider(Eekr provides density) { Dashboard(state) }
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-            NavigationBar(containerColor = p.surface, contentColor = p.text, tonalElevation = 0.dp,
-                windowInsets = WindowInsets(0, 0, 0, 0)) {
-                destinations.forEach { tab ->
-                    NavigationBarItem(
-                        selected = tab.id == page || (page == "changes" && tab.id == "home"),
-                        onClick = {
-                            if (state.prefs.haptics) window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
-                            route.value = tab.id
-                        },
-                        icon = { Icon(tab.icon, contentDescription = null, modifier = Modifier.size(23.dp)) },
-                        label = { Text(tab.title, fontSize = 10.sp, maxLines = 1) },
-                        colors = NavigationBarItemDefaults.colors(selectedIconColor = p.accent, selectedTextColor = p.text,
-                            indicatorColor = p.raised, unselectedIconColor = p.muted, unselectedTextColor = p.muted)
-                    )
-                }
+                GlassNavBar(state.prefs, page, backdrop, level, { id ->
+                    if (state.prefs.haptics) window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                    route.value = id
+                }, Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 6.dp), dense = denseNav)
             }
         }
+
         if (searching) GlobalSearchDialog(state, { route.value = it; searching = false }, { searching = false })
     }
 
     @Composable private fun Dashboard(state: AppState) {
-        val zone = state.prefs.zoneId()
+        val zone = state.zoneId()
         var now by remember { mutableStateOf(Instant.now()) }
         LaunchedEffect(Unit) { while (true) { now = Instant.now(); delay(1_000) } }
         val date = now.atZone(zone).toLocalDate()
@@ -247,12 +295,16 @@ class MainActivity : FragmentActivity() {
                     "live" -> item {
                         EekrCard(glass = true) {
                             Caption(if (scheduleKnown) day.state else "Нет подтверждённых данных на сегодня", if (scheduleKnown) Eekr.current.accent else Eekr.current.warning)
-                            val focus = if (scheduleKnown) day.current ?: day.next else null
+                            val focus = day.focus.takeIf { scheduleKnown }
                             Text(if (!scheduleKnown) { if (state.busy) "Загружаем расписание" else "Расписание не загружено" }
                                 else focus?.name ?: day.nextDay?.let { "Следующий учебный день · ${it.date}" } ?: "Свободное время",
                                 style = MaterialTheme.typography.titleLarge)
-                            if (focus != null) Caption("№${focus.number} · ${focus.details}")
-                            if (!scheduleKnown) EekrButton("Повторить загрузку", enabled = !state.busy) { lifecycleScope.launch { dnevnik.refresh(force = true) } }
+                            if (focus != null) Caption(listOf("№${focus.number}", focus.details).filter(String::isNotBlank).joinToString(" · "))
+                            if (state.account != null && (!scheduleKnown || day.target == null && day.untimed != null)) {
+                                EekrButton(if (scheduleKnown) "Обновить время занятий" else "Повторить загрузку", enabled = !state.busy) {
+                                    lifecycleScope.launch { dnevnik.refresh(force = true) }
+                                }
+                            }
                             if (scheduleKnown) day.target?.let {
                                 Caption(if (day.current != null) "До конца занятия" else "До начала занятия")
                                 Text(countdown(Duration.between(now, it).seconds), color = Eekr.current.accent,
@@ -288,11 +340,13 @@ class MainActivity : FragmentActivity() {
                             EekrButton("История изменений") { route.value = "changes" }
                         }
                     }
-                    "grades" -> item {
-                        if (data.grades.isNotEmpty()) EekrCard {
-                            Text("Последние оценки", style = MaterialTheme.typography.titleMedium)
-                            average(data.grades)?.let { Caption("Средний балл · ${formatAverage(it)}", Eekr.current.accent) }
-                            data.grades.take(3).forEach { Caption("${it.subject} · ${it.value}") }
+                    "grades" -> item { GradeCarousel(state) }
+                    "events" -> item { EventPreview(state) { route.value = "events" } }
+                    "sync" -> item {
+                        EekrCard {
+                            Text("Синхронизация", style = MaterialTheme.typography.titleMedium)
+                            SyncSection.entries.forEach { section -> Caption("${section.label} · ${data.section(section).status ?: "—"}") }
+                            EekrButton("Настройки синхронизации") { route.value = "settings" }
                         }
                     }
                     "homework" -> item {
@@ -301,6 +355,7 @@ class MainActivity : FragmentActivity() {
                             data.tasks.filter { it.id !in data.done }.take(3).forEach { Caption("${it.subject} · ${it.date}") }
                         }
                     }
+                    else -> item { ExtraDashboardBlock(block, state, now, day) { route.value = it } }
                 }
             }
             item {
@@ -316,19 +371,26 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable private fun ScheduleScreen(state: AppState) {
-        val now = LocalDate.now(state.prefs.zoneId())
+        val now = LocalDate.now(state.zoneId())
         var date by remember { mutableStateOf(now) }
-        var scope by remember { mutableStateOf("Сегодня") }
-        var query by remember { mutableStateOf("") }
-        var filter by remember { mutableStateOf("Все") }
+        var scope by rememberSaveable { mutableStateOf("Сегодня") }
+        var query by rememberSaveable { mutableStateOf("") }
+        var filter by rememberSaveable { mutableStateOf("Все") }
         var selected by remember { mutableStateOf<Lesson?>(null) }
+        var options by remember { mutableStateOf(false) }
         var newLesson by remember { mutableStateOf(false) }
         var editing by remember { mutableStateOf<Lesson?>(null) }
-        val from = when (scope) { "Неделя" -> monday(date); "Месяц" -> date.withDayOfMonth(1); else -> date }
+        val from = when (scope) {
+            "Сегодня" -> now
+            "Завтра" -> now.plusDays(1)
+            "Неделя" -> monday(date)
+            "Месяц" -> date.withDayOfMonth(1)
+            else -> date
+        }
         val end = when (scope) { "Неделя" -> from.plusDays(6); "Месяц" -> from.plusMonths(1).minusDays(1); else -> from }
         val rows = state.data.lessons.filter {
             it.date in from.toString()..end.toString() &&
-                (query.isBlank() || listOf(it.name, it.teacher, it.room).any { text -> text.contains(query, true) }) &&
+                (query.isBlank() || listOf(it.name, it.teacher, it.room, it.topic.orEmpty()).any { text -> text.contains(query, true) }) &&
                 (filter == "Все" || it.cancelled == (filter == "Отменённые"))
         }
         LaunchedEffect(from, scope, state.account?.cacheKey) {
@@ -337,13 +399,15 @@ class MainActivity : FragmentActivity() {
         Pages {
             item {
                 Text("Расписание", style = MaterialTheme.typography.titleLarge)
+                EekrButton("eekr Schedule · Настройки и преподаватели") { options = true }
+                state.data.scheduleAppearance.weekLabel(from)?.let { Caption(it) }
+                EekrMenu(scope, listOf("Сегодня", "Завтра", "Неделя", "Месяц", "Дата"), { it }) {
+                    scope = it
+                    if (it == "Сегодня") date = now
+                    if (it == "Завтра") date = now.plusDays(1)
+                    if (it == "Дата") pickDate(date) { chosen -> date = chosen }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    EekrMenu(scope, listOf("Сегодня", "Завтра", "Неделя", "Месяц", "Дата"), { it }) {
-                        scope = it
-                        if (it == "Сегодня") date = now
-                        if (it == "Завтра") date = now.plusDays(1)
-                        if (it == "Дата") pickDate(date) { chosen -> date = chosen }
-                    }
                     if (scope in listOf("Неделя", "Месяц")) {
                         IconButton({ date = if (scope == "Неделя") date.minusWeeks(1) else date.minusMonths(1) }) { Icon(Icons.Outlined.ChevronLeft, "Назад") }
                         IconButton({ date = if (scope == "Неделя") date.plusWeeks(1) else date.plusMonths(1) }) { Icon(Icons.Outlined.ChevronRight, "Вперёд") }
@@ -364,6 +428,10 @@ class MainActivity : FragmentActivity() {
                                     sharing = false
                                     ScheduleExport.share(this@MainActivity, rows, pdf = true)
                                 })
+                                DropdownMenuItem(text = { Text("Передать в календарь (.ics)") }, onClick = {
+                                    sharing = false
+                                    ScheduleExport.shareCalendar(this@MainActivity, rows, state.zoneId())
+                                })
                                 DropdownMenuItem(text = { Text("Изображение") }, onClick = {
                                     sharing = false
                                     ScheduleExport.share(this@MainActivity, rows, pdf = false)
@@ -373,7 +441,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 Caption(if (from == end) from.toString() else "$from — $end")
-                EekrField(query, { query = it }, "Предмет, преподаватель или кабинет")
+                EekrField(query, { query = it }, "Предмет, тема, преподаватель или кабинет")
                 EekrMenu(filter, listOf("Все", "Действующие", "Отменённые"), { it }) { filter = it }
                 if (state.manual) EekrButton("Добавить занятие", primary = true) { newLesson = true }
             }
@@ -388,18 +456,28 @@ class MainActivity : FragmentActivity() {
             rows.groupBy(Lesson::date).forEach { (day, lessons) ->
                 item { Caption(day, Eekr.current.accent) }
                 items(lessons, key = { "$day-${it.id}" }) { lesson ->
-                    LessonCard(lesson, if (state.prefs.pairs) "Пара" else "Урок") { selected = lesson }
+                    LessonCard(lesson, if (state.prefs.pairs) "Пара" else "Урок", state.data.scheduleAppearance.colors[lesson.name]) { selected = lesson }
                 }
             }
         }
+        if (options) ScheduleOptionsDialog(state, date) { options = false }
         selected?.let { lesson ->
+            var topic by remember(lesson.id) { mutableStateOf(lesson.topic) }
+            LaunchedEffect(lesson.id) {
+                if (topic == null) {
+                    try { topic = dnevnik.loadTopic(lesson) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: ApiFailure) {}
+                }
+            }
             var note by remember(lesson.id) { mutableStateOf(state.data.notes[lesson.id].orEmpty()) }
-            AlertDialog(onDismissRequest = { selected = null }, title = { Text(lesson.name) }, text = {
+            EekrAlertDialog(onDismissRequest = { selected = null }, title = { Text(lesson.name) }, text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${lesson.date} · №${lesson.number} · ${lesson.details}")
+                    topic?.let { Caption("Тема занятия"); Text(it) }
                     EekrField(note, { note = it }, "Личная заметка", multiline = true)
                     if (!lesson.cancelled && lesson.start.isNotBlank() && lesson.end.isNotBlank())
-                        EekrButton("Добавить в календарь") { calendar(lesson, state.prefs.zoneId()) }
+                        EekrButton("Добавить в календарь") { calendar(lesson, state.zoneId()) }
                     if (state.manual) {
                         EekrButton("Изменить занятие") { editing = lesson; selected = null }
                         EekrButton(if (lesson.cancelled) "Восстановить" else "Отменить занятие") {
@@ -437,7 +515,7 @@ class MainActivity : FragmentActivity() {
         var room by remember { mutableStateOf(original?.room.orEmpty()) }
         val valid = name.isNotBlank() && (number.toIntOrNull() ?: 0) > 0 &&
             runCatching { java.time.LocalTime.parse(start) < java.time.LocalTime.parse(finish) }.getOrDefault(false)
-        AlertDialog(onDismissRequest = close, title = { Text("Занятие · $date") }, text = {
+        EekrAlertDialog(onDismissRequest = close, title = { Text("Занятие · $date") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 EekrField(name, { name = it }, "Предмет")
                 EekrField(number, { number = it }, "Номер")
@@ -470,12 +548,13 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable private fun SettingsScreen(state: AppState) {
-        var linking by remember { mutableStateOf(false) }
+        var linking by rememberSaveable { mutableStateOf(false) }
         var zone by remember(state.prefs.zone) { mutableStateOf(state.prefs.zone) }
         var diagnostic by remember { mutableStateOf(false) }
         var order by remember { mutableStateOf(false) }
         var signOut by remember { mutableStateOf(false) }
         var import by remember { mutableStateOf(false) }
+        var vault by remember { mutableStateOf(false) }
         var updates by remember { mutableStateOf(false) }
         var whatsNew by remember { mutableStateOf(false) }
         var widgetPreview by remember { mutableStateOf(false) }
@@ -483,6 +562,7 @@ class MainActivity : FragmentActivity() {
         var input by remember { mutableStateOf("") }
         var error by remember { mutableStateOf("") }
         val prefs = state.prefs
+        val themes = remember { EekrThemes.names(this@MainActivity) }
         fun change(edit: (Preferences) -> Preferences) { lifecycleScope.launch { dnevnik.updatePrefs(edit) } }
         Pages {
             item { Text("Настройки", style = MaterialTheme.typography.titleLarge) }
@@ -498,15 +578,18 @@ class MainActivity : FragmentActivity() {
                             val group = account.groups.firstOrNull { it.schoolId == school.id }?.id ?: account.groupId
                             lifecycleScope.launch { dnevnik.select(group, school.id); dnevnik.refresh(force = true) }
                         }
+                        EekrButton("Повторная авторизация") { linking = !linking }
                         EekrButton("Удалить аккаунт с устройства") { signOut = true }
                     }
                     state.accounts.filterNot { it.id == state.account?.id }.forEach { a ->
                         EekrButton(a.name) { lifecycleScope.launch { dnevnik.activate(a.id); dnevnik.refresh() } }
                     }
-                    EekrButton(if (linking) "Свернуть вход" else "Подключить аккаунт") { linking = !linking }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        EekrButton("Демо") { lifecycleScope.launch { dnevnik.activate("demo"); route.value = "home" } }
-                        EekrButton("Ручной режим") { lifecycleScope.launch { dnevnik.activate("manual"); route.value = "schedule" } }
+                    if (state.account == null) {
+                        EekrButton(if (linking) "Свернуть вход" else "Подключить аккаунт") { linking = !linking }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            EekrButton("Демо") { lifecycleScope.launch { dnevnik.activate("demo"); route.value = "home" } }
+                            EekrButton("Ручной режим") { lifecycleScope.launch { dnevnik.activate("manual"); route.value = "schedule" } }
+                        }
                     }
                 }
             }
@@ -514,9 +597,11 @@ class MainActivity : FragmentActivity() {
             item {
                 EekrCard {
                     Text("Оформление и время", style = MaterialTheme.typography.titleMedium)
-                    EekrMenu(prefs.theme, listOf("System", "eekr Dark", "eekr AMOLED", "eekr Light", "eekr Glass"), { it }) { theme -> change { it.copy(theme = theme) } }
-                    EekrMenu("Цвет акцента", listOf("Фирменный", "Зелёный", "Красный", "Синий"), { it }) { name ->
-                        change { it.copy(accent = mapOf("Зелёный" to "B4CE96", "Красный" to "FF8886", "Синий" to "9DBBFF")[name].orEmpty()) }
+                    EekrMenu(if (prefs.theme == "System") "Системная" else prefs.theme, themes, { if (it == "System") "Системная" else it }) { theme -> change { it.copy(theme = theme) } }
+                    AlternateAppIconMenu()
+                    val accents = linkedMapOf("Цвет темы" to "", "Зелёный" to "B4CE96", "Красный" to "FF8886", "Синий" to "9DBBFF")
+                    EekrMenu(accents.entries.find { it.value == prefs.accent }?.key ?: "Свой акцент", accents.keys.toList(), { it }) { name ->
+                        change { it.copy(accent = accents.getValue(name)) }
                     }
                     EekrField(customAccent, { customAccent = it.trim().removePrefix("#").uppercase().take(6) }, "Свой цвет · HEX RRGGBB")
                     EekrButton("Применить цвет", enabled = customAccent.matches(Regex("[0-9A-Fa-f]{6}"))) { change { it.copy(accent = customAccent) } }
@@ -529,11 +614,12 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                     Caption("Непрозрачность панелей · " + (prefs.opacity * 100).toInt() + "%")
-                    Slider(prefs.opacity, { opacity -> change { it.copy(opacity = opacity) } }, valueRange = .45f..1f)
+                    EekrSlider(prefs.opacity, { opacity -> change { it.copy(opacity = opacity) } }, valueRange = .45f..1f)
                     EekrToggle("Компактный интерфейс", prefs.compact) { value -> change { it.copy(compact = value) } }
                     EekrToggle("Тактильный отклик", prefs.haptics) { value -> change { it.copy(haptics = value) } }
                     EekrToggle("Называть занятия парами", prefs.pairs) { value -> change { it.copy(pairs = value) } }
                     EekrField(zone, { zone = it }, "Часовой пояс · Asia/Omsk")
+                    if (prefs.zone.isBlank()) Caption("Для расписания · ${state.zoneId().id}")
                     EekrButton("Применить часовой пояс") {
                         if (zone.isBlank() || zone in ZoneId.getAvailableZoneIds()) {
                             error = ""
@@ -542,9 +628,17 @@ class MainActivity : FragmentActivity() {
                     }
                     if (error.isNotBlank()) Caption(error, Eekr.current.error)
                     EekrButton("Блоки главной") { order = !order }
-                    if (order) DashboardOrder(prefs) { list -> change { it.copy(dashboard = list) } }
+                    if (order) {
+                        val densities = linkedMapOf("system" to "Как в интерфейсе", "compact" to "Компактный", "standard" to "Стандартный", "expanded" to "Расширенный")
+                        EekrMenu("Плотность · " + (densities[prefs.dashboardDensity] ?: "Стандартный"), densities.keys.toList(), { densities.getValue(it) }) { density -> change { it.copy(dashboardDensity = density) } }
+                        DashboardOrder(prefs) { list -> change { it.copy(dashboard = list) } }
+                        EekrButton("Предпросмотр на главной") { route.value = "home" }
+                    }
                 }
             }
+            item { GlassSettings(prefs, ::change) }
+            item { AcademicSettings(prefs, ::change, { route.value = "events" }) { enableNotifications(); Notifications.notice(this@MainActivity, 991, "eekrDnevnik", "Проверка уведомлений", "settings") } }
+            item { SyncSettings(state, ::change) }
             item {
                 EekrCard {
                     Text("Уведомления и защита", style = MaterialTheme.typography.titleMedium)
@@ -574,6 +668,7 @@ class MainActivity : FragmentActivity() {
                     EekrButton("Центр изменений") { route.value = "changes" }
                     EekrButton("Диагностика") { diagnostic = !diagnostic }
                     if (diagnostic) {
+                        DiagnosticsCard(state)
                         Text("eekrDnevnik ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · API v2",
                             fontFamily = EekrMono.current)
                         state.diagnostic.takeLast(12).reversed().forEach { item ->
@@ -581,6 +676,7 @@ class MainActivity : FragmentActivity() {
                         }
                         EekrButton("Экспорт отчёта") { shareText(this@MainActivity, "Диагностика", dnevnik.diagnosticsJson()) }
                     }
+                    EekrButton("eekr Vault · Резервная копия") { vault = true }
                     EekrButton("Экспорт настроек") { shareText(this@MainActivity, "Настройки", dnevnik.preferencesJson()) }
                     EekrButton("Импорт настроек") { import = true }
                     EekrButton("Что нового") { whatsNew = true }
@@ -589,16 +685,17 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+        if (vault) VaultDialog(state) { vault = false }
         if (updates) ReleaseDialog { updates = false }
         if (whatsNew) WhatsNewDialog { whatsNew = false }
         if (widgetPreview) WidgetPreviewDialog(state) { widgetPreview = false }
-        if (signOut) AlertDialog(onDismissRequest = { signOut = false }, title = { Text("Удалить аккаунт с устройства?") },
+        if (signOut) EekrAlertDialog(onDismissRequest = { signOut = false }, title = { Text("Удалить аккаунт с устройства?") },
             text = { Text("Токен, кэш, история и локальные заметки этого аккаунта будут удалены.") },
             confirmButton = { TextButton({
                 signOut = false
                 state.account?.let { a -> lifecycleScope.launch { dnevnik.signOut(a.id) } }
             }) { Text("Удалить") } }, dismissButton = { TextButton({ signOut = false }) { Text("Закрыть") } })
-        if (import) AlertDialog(onDismissRequest = { import = false }, title = { Text("Импорт настроек") },
+        if (import) EekrAlertDialog(onDismissRequest = { import = false }, title = { Text("Импорт настроек") },
             text = { EekrField(input, { input = it }, "JSON настроек", multiline = true) },
             confirmButton = { TextButton({ lifecycleScope.launch {
                 if (dnevnik.importPreferences(input)) { import = false; input = ""; error = "" }
@@ -613,15 +710,21 @@ val destinations = listOf(Destination("home", "Главная", Icons.Outlined.H
     Destination("grades", "Оценки", Icons.Outlined.BarChart), Destination("homework", "Задания", Icons.Outlined.Checklist),
     Destination("settings", "Настройки", Icons.Outlined.Settings))
 
+val LocalNavSpace = compositionLocalOf { 0.dp }
+
 @Composable fun Pages(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     val p = Eekr.current
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = p.inset.dp, vertical = p.spacing.dp),
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = p.inset.dp, end = p.inset.dp, top = p.spacing.dp, bottom = p.spacing.dp + LocalNavSpace.current),
         verticalArrangement = Arrangement.spacedBy(p.spacing.dp), content = content)
 }
 
-@Composable fun LessonCard(lesson: Lesson, terminology: String, click: () -> Unit = {}) {
+@Composable fun LessonCard(lesson: Lesson, terminology: String, color: String? = null, click: () -> Unit = {}) {
     EekrCard(Modifier.clickable(onClick = click)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            color?.let {
+                Surface(Modifier.size(9.dp), shape = androidx.compose.foundation.shape.CircleShape,
+                    color = androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor("#$it"))) {}
+            }
             Caption("$terminology ${lesson.number}", Eekr.current.accent)
             if (lesson.cancelled) Caption("Отм.", Eekr.current.error)
         }
@@ -647,9 +750,25 @@ val destinations = listOf(Destination("home", "Главная", Icons.Outlined.H
 internal fun formatAverage(value: Double) = "%.2f".format(Locale.forLanguageTag("ru"), value)
 
 @Composable fun DashboardOrder(prefs: Preferences, change: (List<String>) -> Unit) {
-    val keys = linkedMapOf("live" to "Текущее занятие", "schedule" to "Учебный день", "changes" to "Изменения", "grades" to "Оценки", "homework" to "Задания")
-    (prefs.dashboard + keys.keys.filterNot(prefs.dashboard::contains)).forEach { key ->
+    val keys = dashboardBlockLabels
+    val rowHeight = with(LocalDensity.current) { 56.dp.toPx() }
+    (prefs.dashboard.filter { it in keys } + keys.keys.filterNot(prefs.dashboard::contains)).forEach { key ->
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (key in prefs.dashboard) {
+                Icon(Icons.Outlined.DragHandle, contentDescription = "Перетащить блок", modifier = Modifier.size(24.dp)
+                    .pointerInput(prefs.dashboard, key) {
+                        var distance = 0f
+                        detectDragGesturesAfterLongPress(onDragStart = { distance = 0f }, onDragEnd = {
+                            val from = prefs.dashboard.indexOf(key)
+                            val to = (from + (distance / rowHeight).toInt()).coerceIn(0, prefs.dashboard.lastIndex)
+                            if (from >= 0 && to != from) {
+                                val values = prefs.dashboard.toMutableList()
+                                values.add(to, values.removeAt(from))
+                                change(values)
+                            }
+                        }) { pointer, drag -> pointer.consume(); distance += drag.y }
+                    })
+            }
             Checkbox(key in prefs.dashboard, { active -> change(if (active) prefs.dashboard + key else prefs.dashboard - key) })
             Text(keys.getValue(key), Modifier.weight(1f))
             val index = prefs.dashboard.indexOf(key)
@@ -665,4 +784,5 @@ internal fun formatAverage(value: Double) = "%.2f".format(Locale.forLanguageTag(
             }) { Icon(Icons.Outlined.KeyboardArrowUp, "Поднять блок") }
         }
     }
+    EekrButton("Стандартное расположение") { change(standardDashboard) }
 }
