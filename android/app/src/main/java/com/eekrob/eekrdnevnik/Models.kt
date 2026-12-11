@@ -93,7 +93,8 @@ import kotlin.math.ceil
     val reportingPeriods: List<ReportingPeriod> = emptyList(), val analytics: Map<String, PeriodAnalytics> = emptyMap(),
     val scheduleAppearance: ScheduleAppearance = ScheduleAppearance(), val directory: List<String> = emptyList(),
     val study: StudyWorkspace = StudyWorkspace(),
-    val syncSections: Map<String, SectionSync> = emptyMap(), val events: List<AcademicEvent> = emptyList()
+    val syncSections: Map<String, SectionSync> = emptyMap(), val events: List<AcademicEvent> = emptyList(),
+    val deadlineWatch: Map<String, Long> = emptyMap(), val deadlineChecked: Long = 0, val lastKnownReleaseTag: String? = null
 ) {
     val lessons get() = weeks.values.flatMap(Week::rows).sortedWith(lessonOrder)
     val tasks get() = (homework + localTasks).sortedBy(Homework::date)

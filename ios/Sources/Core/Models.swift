@@ -174,6 +174,9 @@ struct Snapshot: Codable, Sendable {
     var optionalSync: Int64 = 0
     var syncSections: [String: SectionSync]?
     var events: [AcademicEvent]?
+    var deadlineWatch: [String: Int64]?
+    var deadlineChecked: Int64?
+    var lastKnownReleaseTag: String?
     var reportingPeriods: [ReportingPeriod]?
     var analytics: [String: PeriodAnalytics]?
     var scheduleAppearance: ScheduleAppearance?

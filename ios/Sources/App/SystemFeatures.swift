@@ -138,7 +138,7 @@ import UserNotifications
     static func events(_ events: [AcademicEvent], _ prefs: Preferences, clock: StudyClock) async {
         guard prefs.notifications, !prefs.quiet else { return }
         let current = revision
-        var items = events.filter { prefs.allowsNotice($0) }
+        var items = events.filter { prefs.allowsNotice($0) && !($0.title == "Приближается срок задания" && prefs.allowsNotice("homework", category: .homework)) }
         let grades = items.filter { $0.category == .grades }
         if prefs.groupGradeNotifications == true && grades.count > 1 {
             items.removeAll { $0.category == .grades }

@@ -98,7 +98,7 @@ object Notifications {
     fun events(context: Context, events: List<AcademicEvent>, state: AppState) {
         val prefs = state.prefs
         if (!prefs.notifications || prefs.quiet) return
-        val allowed = events.filter { prefs.allowsNotice(it) }
+        val allowed = events.filter { prefs.allowsNotice(it) && !(it.title == "Приближается срок задания" && prefs.allowsNotice("homework", EventCategory.HOMEWORK)) }
         val grades = allowed.filter { it.category == EventCategory.GRADES }
         val grouped = if (prefs.groupGradeNotifications && grades.size > 1) grades else emptyList()
         val notices = allowed.filter { it !in grouped }.map { listOf(it) } + if (grouped.isEmpty()) emptyList() else grouped.chunked(40)
@@ -240,6 +240,7 @@ class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
         val store = applicationContext.dnevnik
         store.state.first { it.ready }
         store.refresh(force = inputData.getBoolean("force", false), background = true)
+        store.checkDeadlines()
         DnevnikWidget().updateAllSafely(applicationContext)
         return Result.success()
     }

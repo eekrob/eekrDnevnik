@@ -96,7 +96,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        lifecycleScope.launch { dnevnik.state.first { it.ready }; dnevnik.refresh() }
+        lifecycleScope.launch { dnevnik.state.first { it.ready }; dnevnik.refresh(); dnevnik.checkDeadlines() }
     }
     override fun onStop() { super.onStop(); if (!isChangingConfigurations) unlocked.value = false }
     override fun onSaveInstanceState(outState: Bundle) {

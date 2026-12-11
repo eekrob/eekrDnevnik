@@ -14,7 +14,9 @@ struct RepoRelease: Decodable {
 
     var isNewer: Bool {
         let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
-        return tagName.trimmingCharacters(in: CharacterSet(charactersIn: "v")).compare(current, options: .numeric) == .orderedDescending
+        let tag = tagName.hasPrefix("v") ? String(tagName.dropFirst()) : tagName
+        guard tag.range(of: "^[0-9]+\\.[0-9]+\\.[0-9]+$", options: .regularExpression) != nil else { return false }
+        return tag.compare(current, options: .numeric) == .orderedDescending
     }
 }
 
@@ -55,7 +57,7 @@ struct ReleaseScreen: View {
     private func load() async {
         checking = true
         defer { checking = false }
-        guard let url = URL(string: "https://api.github.com/repos/eekrob/eekrDnevnik/releases?per_page=1") else { return }
+        guard let url = URL(string: "https://api.github.com/repos/eekrob/eekrDnevnik/releases/latest") else { return }
         var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         do {
@@ -68,7 +70,8 @@ struct ReleaseScreen: View {
             }
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
-            release = try decoder.decode([RepoRelease].self, from: data).first
+            release = try decoder.decode(RepoRelease.self, from: data)
+            if let release, release.isNewer { DnevnikStore.shared.recordRelease(release.tagName) }
             message = release == nil ? "Опубликованных релизов пока нет" : ""
         } catch is CancellationError {} catch { message = "Не удалось получить версию с GitHub" }
     }

@@ -139,6 +139,8 @@ val noticeTypes = listOf(
     NoticeType("restore", "Восстановление", EventCategory.SCHEDULE),
     NoticeType("move", "Перенос", EventCategory.SCHEDULE),
     NoticeType("time", "Время", EventCategory.SCHEDULE),
+    NoticeType("day-start", "Изменилось начало учебного дня", EventCategory.SCHEDULE),
+    NoticeType("day-end", "Изменилось окончание учебного дня", EventCategory.SCHEDULE),
     NoticeType("subject", "Замена предмета", EventCategory.SCHEDULE),
     NoticeType("room", "Кабинет", EventCategory.SCHEDULE),
     NoticeType("teacher", "Преподаватель", EventCategory.SCHEDULE),
@@ -156,12 +158,15 @@ val noticeTypes = listOf(
     NoticeType("task-date", "Изменился срок задания", EventCategory.HOMEWORK),
     NoticeType("task-file", "Добавлено вложение", EventCategory.HOMEWORK),
     NoticeType("homework", "Напоминание о задании", EventCategory.HOMEWORK),
+    NoticeType("due-soon", "Приближается срок задания", EventCategory.HOMEWORK),
+    NoticeType("overdue", "Срок задания прошёл", EventCategory.HOMEWORK),
     NoticeType("personal", "Учебное напоминание", EventCategory.HOMEWORK),
     NoticeType("absent", "Зафиксирован пропуск", EventCategory.ATTENDANCE),
     NoticeType("attendance-change", "Изменена отметка посещаемости", EventCategory.ATTENDANCE),
     NoticeType("late", "Зафиксировано опоздание", EventCategory.ATTENDANCE),
     NoticeType("attendance-new", "Новая отметка посещаемости", EventCategory.ATTENDANCE),
     NoticeType("auth", "Необходим повторный вход", EventCategory.SYSTEM),
+    NoticeType("release", "Доступно обновление", EventCategory.SYSTEM),
     NoticeType("sync", "Ошибка синхронизации", EventCategory.SYSTEM),
     NoticeType("resumed", "Синхронизация восстановлена", EventCategory.SYSTEM),
     NoticeType("file-ok", "Файл загружен", EventCategory.SYSTEM),
@@ -308,4 +313,42 @@ fun retainLessonMetadata(previous: List<Lesson>, incoming: List<Lesson>): List<L
             teacher = if (row.teacher.isBlank() && (row.teacherIds == null || row.teacherIds == prior.teacherIds)) prior.teacher else row.teacher,
             subjectId = row.subjectId ?: prior.subjectId, teacherIds = row.teacherIds ?: prior.teacherIds, topic = row.topic ?: prior.topic)
     }
+}
+
+
+fun dayBoundaryEvents(previous: List<Lesson>, incoming: List<Lesson>, zone: java.time.ZoneId, at: Long): List<AcademicEvent> = buildList {
+    val before = previous.groupBy(Lesson::date)
+    val after = incoming.groupBy(Lesson::date)
+    (before.keys intersect after.keys).sorted().forEach { date ->
+        val old = before.getValue(date); val new = after.getValue(date)
+        if (!new.map(Lesson::id).toSet().containsAll(old.map(Lesson::id))) return@forEach
+        val oldActive = old.filterNot(Lesson::cancelled); val newActive = new.filterNot(Lesson::cancelled)
+        fun known(rows: List<Lesson>) = rows.isNotEmpty() && rows.all { it.startAt(zone) != null && it.endAt(zone) != null }
+        if (!known(oldActive) || !known(newActive)) return@forEach
+        val firstOld = oldActive.minBy { it.startAt(zone)!! }; val firstNew = newActive.minBy { it.startAt(zone)!! }
+        val lastOld = oldActive.maxBy { it.endAt(zone)!! }; val lastNew = newActive.maxBy { it.endAt(zone)!! }
+        if (firstOld.startAt(zone) != firstNew.startAt(zone)) add(AcademicEvent("schedule-day-start-$date-$at", EventCategory.SCHEDULE, firstNew.id,
+            "Изменилось начало учебного дня", "$date · ${firstOld.start} → ${firstNew.start}", at, date, firstOld.start, firstNew.start))
+        if (lastOld.endAt(zone) != lastNew.endAt(zone)) add(AcademicEvent("schedule-day-end-$date-$at", EventCategory.SCHEDULE, lastNew.id,
+            "Изменилось окончание учебного дня", "$date · ${lastOld.end} → ${lastNew.end}", at, date, lastOld.end, lastNew.end))
+    }
+}
+data class DeadlineCheck(val watch: Map<String, Long>, val events: List<AcademicEvent>)
+fun deadlineEvents(snapshot: Snapshot, zone: java.time.ZoneId, at: Long, lead: Int): DeadlineCheck {
+    val watch = mutableMapOf<String, Long>(); val events = mutableListOf<AcademicEvent>()
+    val margin = lead.coerceIn(1,1440) * 60_000L
+    for (task in snapshot.tasks.filter { it.id !in snapshot.done }) {
+        val due = runCatching { java.time.LocalDate.parse(task.date).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() }.getOrNull() ?: continue
+        watch[task.id] = due
+        val last = snapshot.deadlineChecked
+        if (last <= 0 || last > at || snapshot.deadlineWatch[task.id] != due) continue
+        val (kind, title) = when {
+            last < due && due <= at -> "overdue" to "Срок задания прошёл"
+            last < due - margin && due - margin <= at && at < due -> "soon" to "Приближается срок задания"
+            else -> continue
+        }
+        events += AcademicEvent("deadline-$kind-${task.id}-$due", EventCategory.HOMEWORK, task.id, title,
+            task.subject + " · локальная отметка выполнения", at, task.date)
+    }
+    return DeadlineCheck(watch, events)
 }

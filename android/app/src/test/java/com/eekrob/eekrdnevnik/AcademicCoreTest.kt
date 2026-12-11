@@ -68,6 +68,22 @@ class AcademicCoreTest {
         assertTrue(prefs.allowsNotice("room", EventCategory.SCHEDULE))
         assertFalse(prefs.copy(enabledEvents = listOf(EventCategory.GRADES)).allowsNotice("start", EventCategory.SCHEDULE))
     }
+    @Test fun dayBoundaryAndDeadlineBaseline() {
+        val zone = ZoneId.of("Asia/Omsk")
+        val a = Lesson("1", "2026-09-07", 1, "A", "08:30", "10:00")
+        val b = Lesson("2", "2026-09-07", 2, "B", "10:15", "11:45")
+        assertEquals(listOf("Изменилось начало учебного дня"), dayBoundaryEvents(listOf(a,b), listOf(a.copy(cancelled = true),b), zone, 1000).map(AcademicEvent::title))
+        assertTrue(dayBoundaryEvents(listOf(a,b), listOf(b), zone, 1000).isEmpty())
+        val snapshot = Snapshot(localTasks = listOf(Homework("local-1","A","Задание","2026-09-07")))
+        fun at(date: String) = LocalDateTime.parse(date).atZone(zone).toInstant().toEpochMilli()
+        val before = at("2026-09-07T22:00")
+        val initial = deadlineEvents(snapshot, zone, before, 60)
+        assertTrue(initial.events.isEmpty())
+        val previous = snapshot.copy(deadlineWatch = initial.watch, deadlineChecked = before)
+        val after = at("2026-09-08T00:10")
+        assertEquals(listOf("Срок задания прошёл"), deadlineEvents(previous, zone, after, 60).events.map(AcademicEvent::title))
+        assertTrue(deadlineEvents(previous.copy(done = setOf("local-1")), zone, after, 60).events.isEmpty())
+    }
     @Test fun portableFilesAndTraversalProtection() {
         val fixture = javaClass.getResource("/study-backup-v2.json")!!.readText()
         val opened = StudyBackup.open(fixture, "fixture-demo-passphrase")

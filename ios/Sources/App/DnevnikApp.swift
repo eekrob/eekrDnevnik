@@ -26,6 +26,7 @@ import UserNotifications
                     if phase == .active {
                         Task {
                             await store.refresh()
+                            store.checkDeadlines()
                         }
                     }
                     if phase == .background { BackgroundSync.plan() }
@@ -34,6 +35,7 @@ import UserNotifications
         .backgroundTask(.appRefresh(BackgroundSync.identifier)) {
             await BackgroundSync.plan()
             await store.refresh(background: true)
+            await store.checkDeadlines()
         }
     }
 }

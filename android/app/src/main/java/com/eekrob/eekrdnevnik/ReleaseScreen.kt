@@ -23,7 +23,9 @@ private const val releasesWeb = "https://github.com/eekrob/eekrDnevnik/releases"
 private data class ReleaseFile(val title: String, val url: String)
 private data class VersionInfo(val tag: String, val date: String, val notes: String, val files: List<ReleaseFile>) {
     val newer: Boolean get() {
-        val remote = tag.removePrefix("v").split(".").map { it.toIntOrNull() ?: 0 }
+        val value = tag.removePrefix("v")
+        if (!value.matches(Regex("^[0-9]+\\.[0-9]+\\.[0-9]+$"))) return false
+        val remote = value.split(".").map { it.toIntOrNull() ?: 0 }
         val current = BuildConfig.VERSION_NAME.split(".").map { it.toIntOrNull() ?: 0 }
         for (index in 0..2) {
             val a = remote.getOrElse(index) { 0 }
@@ -35,7 +37,7 @@ private data class VersionInfo(val tag: String, val date: String, val notes: Str
 }
 
 private suspend fun recentVersion(): Pair<Int, VersionInfo?> = withContext(Dispatchers.IO) {
-    val url = URI("https://api.github.com/repos/eekrob/eekrDnevnik/releases?per_page=1").toURL()
+    val url = URI("https://api.github.com/repos/eekrob/eekrDnevnik/releases/latest").toURL()
     val connection = url.openConnection() as HttpsURLConnection
     try {
         connection.connectTimeout = 7_000
@@ -43,8 +45,7 @@ private suspend fun recentVersion(): Pair<Int, VersionInfo?> = withContext(Dispa
         connection.setRequestProperty("Accept", "application/vnd.github+json")
         val status = connection.responseCode
         if (status != 200) return@withContext status to null
-        val raw = connection.inputStream.bufferedReader().use { JSONArray(it.readText()) }.optJSONObject(0)
-            ?: return@withContext 200 to null
+        val raw = connection.inputStream.bufferedReader().use { org.json.JSONObject(it.readText()) }
         val files = raw.array("assets").mapNotNull { item ->
             val urlString = item.text("browser_download_url")
             if (!urlString.startsWith("$releasesWeb/download/")) null else ReleaseFile(item.text("name"), urlString)
@@ -61,6 +62,7 @@ private suspend fun recentVersion(): Pair<Int, VersionInfo?> = withContext(Dispa
         try {
             val (status, found) = recentVersion()
             version = found
+            if (found?.newer == true) context.dnevnik.recordRelease(found.tag)
             message = when {
                 found != null -> ""
                 status == 404 -> "Открой релизы в браузере под своим аккаунтом GitHub"
@@ -81,7 +83,7 @@ private suspend fun recentVersion(): Pair<Int, VersionInfo?> = withContext(Dispa
                 Caption(current.date)
                 if (current.notes.isNotBlank()) Text(current.notes)
                 current.files.forEach { item ->
-                    if (item.title.endsWith(".apk") || item.title.endsWith(".aab")) EekrButton(item.title) { open(item.url) }
+                    if (item.title.endsWith(".apk")) EekrButton(item.title) { open(item.url) }
                 }
             }
             if (message.isNotBlank()) Caption(message)

@@ -331,7 +331,10 @@ class DnevnikStore(private val context: Context) {
                     if (week == monday(today)) home = reply.homework
                     val before = data.weeks[week.toString()]?.takeIf { it.source == reply.week.source }
                     val nextWeek = if (before == null) reply.week else reply.week.copy(rows = retainLessonMetadata(before.rows, reply.week.rows))
-                    if (before != null) addedChanges += differences(before.rows, nextWeek.rows, now).filter { it.after != null }
+                    if (before != null) {
+                        addedChanges += differences(before.rows, nextWeek.rows, now).filter { it.after != null }
+                        events += dayBoundaryEvents(before.rows, nextWeek.rows, initial.zoneId(), now)
+                    }
                     val retained = (data.weeks + (week.toString() to nextWeek)).entries
                         .sortedByDescending { it.value.fetched }.take(45).associate { it.toPair() }
                     data = data.copy(weeks = retained)
@@ -535,6 +538,25 @@ class DnevnikStore(private val context: Context) {
         }
     }
 
+    suspend fun checkDeadlines() {
+        val current = state.value
+        val owner = current.account?.cacheKey ?: if (current.manual) "manual" else return
+        val now = System.currentTimeMillis()
+        val checked = deadlineEvents(current.data, current.zoneId(), now, current.prefs.homeworkLead)
+        if (checked.events.isEmpty() && checked.watch == current.data.deadlineWatch && now - current.data.deadlineChecked < 300_000) return
+        editData(owner, detect = { before, _ -> deadlineEvents(before, current.zoneId(), now, current.prefs.homeworkLead).events }) { data ->
+            val next = deadlineEvents(data, current.zoneId(), now, current.prefs.homeworkLead)
+            data.copy(deadlineWatch = next.watch, deadlineChecked = now)
+        }
+    }
+    suspend fun recordRelease(tag: String) {
+        val current = state.value
+        val owner = current.account?.cacheKey ?: if (current.manual) "manual" else return
+        editData(owner, detect = { before, now ->
+            if (before.lastKnownReleaseTag == tag) emptyList()
+            else listOf(AcademicEvent("release-$tag", EventCategory.SYSTEM, "release", "Доступно обновление", tag, now))
+        }) { data -> data.copy(lastKnownReleaseTag = tag) }
+    }
     suspend fun editData(expectedAccount: String? = null, detect: ((Snapshot, Long) -> List<AcademicEvent>)? = null, update: (Snapshot) -> Snapshot) = lock.withLock {
         if (expectedAccount != null && (mutable.value.account?.cacheKey ?: if (mutable.value.manual) "manual" else null) != expectedAccount) return@withLock
         val current = mutable.value

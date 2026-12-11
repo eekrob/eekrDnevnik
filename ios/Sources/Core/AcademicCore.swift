@@ -196,6 +196,8 @@ let noticeTypes: [NoticeType] = [
     NoticeType(id: "restore", label: "Восстановление", category: .schedule),
     NoticeType(id: "move", label: "Перенос", category: .schedule),
     NoticeType(id: "time", label: "Время", category: .schedule),
+    NoticeType(id: "day-start", label: "Изменилось начало учебного дня", category: .schedule),
+    NoticeType(id: "day-end", label: "Изменилось окончание учебного дня", category: .schedule),
     NoticeType(id: "subject", label: "Замена предмета", category: .schedule),
     NoticeType(id: "room", label: "Кабинет", category: .schedule),
     NoticeType(id: "teacher", label: "Преподаватель", category: .schedule),
@@ -213,12 +215,15 @@ let noticeTypes: [NoticeType] = [
     NoticeType(id: "task-date", label: "Изменился срок задания", category: .homework),
     NoticeType(id: "task-file", label: "Добавлено вложение", category: .homework),
     NoticeType(id: "homework", label: "Напоминание о задании", category: .homework),
+    NoticeType(id: "due-soon", label: "Приближается срок задания", category: .homework),
+    NoticeType(id: "overdue", label: "Срок задания прошёл", category: .homework),
     NoticeType(id: "personal", label: "Учебное напоминание", category: .homework),
     NoticeType(id: "absent", label: "Зафиксирован пропуск", category: .attendance),
     NoticeType(id: "attendance-change", label: "Изменена отметка посещаемости", category: .attendance),
     NoticeType(id: "late", label: "Зафиксировано опоздание", category: .attendance),
     NoticeType(id: "attendance-new", label: "Новая отметка посещаемости", category: .attendance),
     NoticeType(id: "auth", label: "Необходим повторный вход", category: .system),
+    NoticeType(id: "release", label: "Доступно обновление", category: .system),
     NoticeType(id: "sync", label: "Ошибка синхронизации", category: .system),
     NoticeType(id: "resumed", label: "Синхронизация восстановлена", category: .system),
     NoticeType(id: "file-ok", label: "Файл загружен", category: .system),
@@ -404,5 +409,56 @@ func retainLessonMetadata(_ previous: [Lesson], _ incoming: [Lesson]) -> [Lesson
         lesson.teacherIds = lesson.teacherIds ?? prior.teacherIds
         lesson.topic = lesson.topic ?? prior.topic
         return lesson
+    }
+}
+
+
+extension EventEngine {
+    static func dayBoundaries(_ previous: [Lesson], _ incoming: [Lesson], clock: StudyClock, at: Int64) -> [AcademicEvent] {
+        let before = Dictionary(grouping: previous, by: \.date)
+        let after = Dictionary(grouping: incoming, by: \.date)
+        var result = [AcademicEvent]()
+        for date in Set(before.keys).intersection(after.keys).sorted() {
+            guard let old = before[date], let new = after[date],
+                  Set(old.map(\.id)).isSubset(of: Set(new.map(\.id))) else { continue }
+            let oldActive = old.filter { !$0.cancelled }, newActive = new.filter { !$0.cancelled }
+            func known(_ rows: [Lesson]) -> Bool {
+                !rows.isEmpty && rows.allSatisfy { $0.startAt(clock) != nil && $0.endAt(clock) != nil }
+            }
+            guard known(oldActive), known(newActive) else { continue }
+            let firstOld = oldActive.min { $0.startAt(clock)! < $1.startAt(clock)! }!
+            let firstNew = newActive.min { $0.startAt(clock)! < $1.startAt(clock)! }!
+            let lastOld = oldActive.max { $0.endAt(clock)! < $1.endAt(clock)! }!
+            let lastNew = newActive.max { $0.endAt(clock)! < $1.endAt(clock)! }!
+            if firstOld.startAt(clock) != firstNew.startAt(clock) {
+                result.append(AcademicEvent(id: "schedule-day-start-\(date)-\(at)", category: .schedule, objectId: firstNew.id,
+                    title: "Изменилось начало учебного дня", detail: "\(date) · \(firstOld.start) → \(firstNew.start)", detected: at,
+                    date: date, before: firstOld.start, after: firstNew.start))
+            }
+            if lastOld.endAt(clock) != lastNew.endAt(clock) {
+                result.append(AcademicEvent(id: "schedule-day-end-\(date)-\(at)", category: .schedule, objectId: lastNew.id,
+                    title: "Изменилось окончание учебного дня", detail: "\(date) · \(lastOld.end) → \(lastNew.end)", detected: at,
+                    date: date, before: lastOld.end, after: lastNew.end))
+            }
+        }
+        return result
+    }
+    static func deadlines(_ snapshot: Snapshot, clock: StudyClock, at: Int64, lead: Int) -> (watch: [String: Int64], events: [AcademicEvent]) {
+        var watch = [String: Int64](), events = [AcademicEvent]()
+        let margin = Int64(max(1,min(1440,lead))) * 60_000
+        let last = snapshot.deadlineChecked ?? 0
+        for task in snapshot.tasks where !snapshot.done.contains(task.id) {
+            guard clock.at(task.date, "00:00") != nil, let date = clock.at(clock.shift(task.date, 1), "00:00") else { continue }
+            let due = epochMs(date)
+            watch[task.id] = due
+            guard last > 0, last <= at, snapshot.deadlineWatch?[task.id] == due else { continue }
+            let title: String, kind: String
+            if last < due && due <= at { title = "Срок задания прошёл"; kind = "overdue" }
+            else if last < due - margin && due - margin <= at && at < due { title = "Приближается срок задания"; kind = "soon" }
+            else { continue }
+            events.append(AcademicEvent(id: "deadline-\(kind)-\(task.id)-\(due)", category: .homework, objectId: task.id,
+                title: title, detail: task.subject + " · локальная отметка выполнения", detected: at, date: task.date))
+        }
+        return (watch, events)
     }
 }

@@ -76,6 +76,24 @@ final class AcademicCoreTests: XCTestCase {
         prefs.enabledEvents = [.grades]
         XCTAssertFalse(prefs.allowsNotice("start", category: .schedule))
     }
+    func testDayBoundaryAndDeadlineBaseline() throws {
+        let clock = StudyClock(zone: TimeZone(identifier: "Asia/Omsk")!)
+        let first = Lesson(id: "1", date: "2026-09-07", number: 1, name: "A", start: "08:30", end: "10:00")
+        let second = Lesson(id: "2", date: "2026-09-07", number: 2, name: "B", start: "10:15", end: "11:45")
+        var changed = first; changed.cancelled = true
+        XCTAssertEqual(EventEngine.dayBoundaries([first, second], [changed, second], clock: clock, at: 1000).map(\.title), ["Изменилось начало учебного дня"])
+        XCTAssertTrue(EventEngine.dayBoundaries([first, second], [second], clock: clock, at: 1000).isEmpty)
+        var snapshot = Snapshot()
+        snapshot.localTasks = [Homework(id: "local-1", subject: "A", text: "Домашнее задание", date: "2026-09-07")]
+        let before = epochMs(try XCTUnwrap(clock.at("2026-09-07", "22:00")))
+        let initial = EventEngine.deadlines(snapshot, clock: clock, at: before, lead: 60)
+        XCTAssertTrue(initial.events.isEmpty)
+        snapshot.deadlineWatch = initial.watch; snapshot.deadlineChecked = before
+        let after = epochMs(try XCTUnwrap(clock.at("2026-09-08", "00:10")))
+        XCTAssertEqual(EventEngine.deadlines(snapshot, clock: clock, at: after, lead: 60).events.map(\.title), ["Срок задания прошёл"])
+        snapshot.done.insert("local-1")
+        XCTAssertTrue(EventEngine.deadlines(snapshot, clock: clock, at: after, lead: 60).events.isEmpty)
+    }
     func testPortableFilesAndTraversalProtection() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fixture = try Data(contentsOf: root.appendingPathComponent("shared/fixtures/study-backup-v2.json"))

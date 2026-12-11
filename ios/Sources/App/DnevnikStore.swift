@@ -234,6 +234,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                     if let previous = updated.weeks[week], nextWeek.source == previous.source {
                         nextWeek.rows = retainLessonMetadata(previous.rows, nextWeek.rows)
                         changes += differences(previous.rows, nextWeek.rows, now).filter { $0.after != nil }
+                        events += EventEngine.dayBoundaries(previous.rows, nextWeek.rows, clock: clock, at: now)
                     }
                     updated.weeks[week] = nextWeek
                     observed = true
@@ -439,15 +440,13 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         try Task.checkCancellation()
         guard generation == id else { throw CancellationError() }
         let eventRows = EventEngine.analytics(data.analytics?[period.id], report, period: period, at: epochMs())
-        edit {
-            $0.appendEvents(eventRows, at: epochMs(), retention: prefs.historyDays ?? 90)
+        edit(additionalEvents: eventRows) {
             var cached = $0.analytics ?? [:]
             cached[period.id] = (cached[period.id] ?? PeriodAnalytics()).merging(report)
             $0.analytics = cached
             $0.record(.final, at: epochMs(), status: report.final != nil ? 200 : 206)
             $0.record(.attendance, at: epochMs(), status: report.attendance != nil ? 200 : 206)
         }
-        if generation == id { await StudyNotifications.events(eventRows, prefs, clock: clock) }
     }
 
     func loadAnalytics(_ period: ReportingPeriod) async throws {
@@ -457,8 +456,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         let result = try await api.analytics(account, period, self.clock.day(Date()), data.lessons, token)
         guard generation == id else { throw CancellationError() }
         let eventRows = EventEngine.analytics(data.analytics?[period.id], result, period: period, at: epochMs())
-        edit {
-            $0.appendEvents(eventRows, at: epochMs(), retention: prefs.historyDays ?? 90)
+        edit(additionalEvents: eventRows) {
             var cached = $0.analytics ?? [:]
             cached[period.id] = (cached[period.id] ?? PeriodAnalytics()).merging(result)
             $0.record(.analytics, at: epochMs(), status: result.marks != nil && result.final != nil && result.attendance != nil && result.ranks != nil ? 200 : 206)
@@ -466,15 +464,30 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             $0.record(.attendance, at: epochMs(), status: result.attendance != nil ? 200 : 206)
             $0.analytics = cached
         }
-        if generation == id { await StudyNotifications.events(eventRows, prefs, clock: clock) }
     }
 
-    func edit(_ change: (inout Snapshot) -> Void) {
+    func checkDeadlines() {
+        guard linked, !demo else { return }
+        let now = epochMs()
+        let checked = EventEngine.deadlines(data, clock: clock, at: now, lead: prefs.homeworkLead ?? 60)
+        guard !checked.events.isEmpty || checked.watch != (data.deadlineWatch ?? [:]) || now - (data.deadlineChecked ?? 0) >= 300_000 else { return }
+        edit(additionalEvents: checked.events) { snapshot in
+            snapshot.deadlineChecked = now
+            snapshot.deadlineWatch = checked.watch
+        }
+    }
+    func recordRelease(_ tag: String) {
+        guard linked, !demo, data.lastKnownReleaseTag != tag else { return }
+        let now = epochMs()
+        let event = AcademicEvent(id: "release-" + tag, category: .system, objectId: "release", title: "Доступно обновление", detail: tag, detected: now)
+        edit(additionalEvents: [event]) { $0.lastKnownReleaseTag = tag }
+    }
+    func edit(additionalEvents: [AcademicEvent] = [], _ change: (inout Snapshot) -> Void) {
         guard linked else { return }
         var next = data
         change(&next)
         let now = epochMs()
-        let newEvents = demo ? [] : EventEngine.goals(data, next, at: now)
+        let newEvents = demo ? [] : EventEngine.goals(data, next, at: now) + additionalEvents
         if !newEvents.isEmpty { next.appendEvents(newEvents, at: now, retention: prefs.historyDays ?? 90) }
         do {
             if !demo {
