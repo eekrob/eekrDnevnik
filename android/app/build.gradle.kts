@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application") version "8.10.1"
     id("org.jetbrains.kotlin.android") version "2.2.21"
@@ -7,6 +10,38 @@ plugins {
 }
 
 val releaseKey = providers.environmentVariable("EEKR_ANDROID_KEYSTORE").orNull
+val ocrAssets = layout.buildDirectory.dir("generated/eekrOcr")
+val prepareOcrModels = tasks.register("prepareOcrModels") {
+    outputs.dir(ocrAssets)
+    val revision = "87416418657359cb625c412a48b6e1d6d41c29bd"
+    val models = mapOf(
+        "eng.traineddata" to (4113088 to "bbef4675053b5b468cdb477053e28b1c698ba08e"),
+        "rus.traineddata" to (3861738 to "b146cb2263acbc6383f8e92ea0ce759537687bb8"),
+        "LICENSE" to (11358 to "d645695673349e3947e8e5ae42332d0ac3164cd7")
+    )
+    inputs.property("revision", revision)
+    inputs.property("models", models.toString())
+    doLast {
+        val folder = ocrAssets.get().asFile.resolve("tessdata").apply { mkdirs() }
+        fun verified(bytes: ByteArray, model: Pair<Int,String>): Boolean {
+            if (bytes.size != model.first) return false
+            val digest = MessageDigest.getInstance("SHA-1")
+            digest.update("blob ${bytes.size}\u0000".toByteArray(Charsets.UTF_8))
+            return digest.digest(bytes).joinToString("") { "%02x".format(it) } == model.second
+        }
+        models.forEach { (name, model) ->
+            val target = folder.resolve(name)
+            if (target.isFile && verified(target.readBytes(), model)) return@forEach
+            val connection = URI("https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/$revision/$name").toURL().openConnection()
+            connection.connectTimeout = 20_000
+            connection.readTimeout = 45_000
+            val bytes = connection.getInputStream().use { it.readNBytes(model.first + 1) }
+            check(verified(bytes, model)) { "Invalid OCR model: $name" }
+            target.writeBytes(bytes)
+        }
+    }
+}
+
 
 android {
     namespace = "com.eekrob.eekrdnevnik"
@@ -40,15 +75,18 @@ android {
     }
     kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
     sourceSets {
-        getByName("main").assets.srcDirs("../../shared/design-tokens", "../../assets/fonts")
+        getByName("main").assets.srcDirs("../../shared/design-tokens", "../../assets/fonts", ocrAssets)
         getByName("test").resources.srcDir("../../shared/fixtures")
     }
     lint { disable += setOf("GradleDependency", "NewerVersionAvailable", "AndroidGradlePluginVersion") }
 }
+tasks.named("preBuild") { dependsOn(prepareOcrModels) }
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.11.00"))
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("io.github.kyant0:backdrop:1.0.0")
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")

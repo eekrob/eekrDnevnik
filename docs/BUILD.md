@@ -29,3 +29,8 @@ swift test
 PR строятся без персональных секретов подписи. Проверяются Swift и Kotlin, Lint, общие fixtures, дизайн-токены, основные контракты и структура IPA. Android smoke запускается на API 26 и матрице API 30/31/32/33/36. Успешный smoke не заменяет физическое тестирование.
 
 Публикация — только после завершения требований и проверок: ветка release/v0.2.0 или тег v0.2.0 у проверенного коммита. В GitHub Releases кладутся только APK и IPA; симулятор, отчёты и диагностические файлы — в Actions. Тестовая подпись APK и unsigned IPA означают prerelease. Не переставлять опубликованную метку.
+
+
+### Android OCR
+
+Tesseract4Android 4.9.0 собирается через ограниченный репозиторий JitPack. Задача prepareOcrModels скачивает только русскую и английскую модели tessdata_fast из закреплённого коммита, проверяя размер и Git object hash. Модели и LICENSE входят в APK; во время распознавания сеть не нужна. При первой сборке необходим доступ к JitPack и raw.githubusercontent.com. [Tesseract4Android](https://github.com/adaptech-cz/Tesseract4Android), [модели](https://github.com/tesseract-ocr/tessdata_fast/tree/87416418657359cb625c412a48b6e1d6d41c29bd). Лицензии моделей и движка — Apache 2.0; зависимости нативного движка перечислены в upstream.

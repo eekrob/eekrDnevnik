@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -56,6 +57,11 @@ fun StudyFilePreview(file: File, close: () -> Unit) {
     val context = LocalContext.current
     var page by remember(file) { mutableIntStateOf(0) }
     var failed by remember(file) { mutableStateOf(false) }
+    var recognizing by remember(file, page) { mutableStateOf(false) }
+    var recognized by remember(file, page) { mutableStateOf<String?>(null) }
+    var ocrError by remember(file, page) { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val owner = remember(file) { context.dnevnik.state.value.let { it.account?.cacheKey ?: if (it.manual) "manual" else null } }
     val result by produceState<PreviewPage?>(null, file, page) {
         value = null
         value = withContext(Dispatchers.IO) { runCatching { loadPage(file, page) }.getOrElse { PreviewPage(null) } }
@@ -72,11 +78,44 @@ fun StudyFilePreview(file: File, close: () -> Unit) {
             }
             if (shown != null && shown.pages > 1) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton({ page-- }, enabled = page > 0) { Text("Назад") }
-                    TextButton({ page++ }, enabled = page + 1 < shown.pages) { Text("Далее") }
+                    TextButton({ page-- }, enabled = page > 0 && !recognizing) { Text("Назад") }
+                    TextButton({ page++ }, enabled = page + 1 < shown.pages && !recognizing) { Text("Далее") }
                 }
                 Caption("${page + 1} из ${shown.pages}")
             }
+            if (bitmap != null) {
+                EekrButton(if (recognizing) "Распознаю…" else "Распознать текст (RU / EN)", enabled = !recognizing) {
+                    val sourcePage = page
+                    scope.launch {
+                        recognizing = true; ocrError = ""
+                        try {
+                            val value = LocalOcr.recognize(context, bitmap)
+                            if (page == sourcePage) recognized = value
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { ocrError = "Не удалось распознать текст" }
+                        finally { recognizing = false }
+                    }
+                }
+                Caption("Обработка на устройстве, фото не отправляется.")
+            }
+            recognized?.let { value ->
+                if (value.isBlank()) Caption("Текст не найден") else {
+                    Text(value)
+                    EekrButton("Скопировать текст") {
+                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Распознанный текст", value))
+                    }
+                    if (owner != null) EekrButton("Сохранить в конспекты") {
+                        scope.launch {
+                            context.dnevnik.editData(owner) { data ->
+                                data.copy(study = data.study.copy(notebook = data.study.notebook + StudyEntryItem(title = file.name, detail = value)))
+                            }
+                            ocrError = "Текст сохранён в конспект текущего аккаунта"
+                        }
+                    }
+                }
+            }
+            if (ocrError.isNotBlank()) Caption(ocrError)
             if (failed) Caption("Не удалось открыть файл", Eekr.current.error)
         }
     }, confirmButton = { TextButton(close) { Text("Закрыть") } }, dismissButton = {
