@@ -93,6 +93,28 @@ object StudyFiles {
         } catch (e: Exception) { dir.deleteRecursively(); throw e }
     }
 
+    suspend fun backupFiles(context: Context, owner: String): List<PortableFile> = withContext(Dispatchers.IO) {
+        val files = list(context, owner)
+        require(files.size <= 200)
+        var total = 0
+        val result = files.map { file ->
+            require(file.canonicalPath.startsWith(folder(context, owner).canonicalPath + File.separator))
+            require(file.length() in 0..(StudyBackup.FILE_LIMIT - total).toLong())
+            val data = file.readBytes()
+            require(data.size <= StudyBackup.FILE_LIMIT - total)
+            total += data.size
+            PortableFile(file.name, java.util.Base64.getEncoder().encodeToString(data))
+        }
+        StudyBackup.validate(result)
+        result
+    }
+    suspend fun restoreFile(context: Context, owner: String, file: PortableFile): File = withContext(Dispatchers.IO) {
+        require(file.valid())
+        val bytes = file.bytes()
+        require(bytes.size <= StudyBackup.FILE_LIMIT)
+        bytes.inputStream().use { save(context, owner, file.name, it, bytes.size.toLong()) }
+    }
+
     suspend fun download(context: Context, owner: String, attachment: Attachment, progress: (Float) -> Unit): File = withContext(Dispatchers.IO) {
         check(attachment.downloadAvailable) { "Открой файл в браузере" }
         var url = URL(attachment.url)

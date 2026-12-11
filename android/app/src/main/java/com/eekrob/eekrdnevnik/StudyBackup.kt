@@ -14,12 +14,17 @@ import javax.crypto.spec.SecretKeySpec
     constructor(task: Homework) : this(task.id, task.subject, task.text, task.date, task.priority)
     fun item() = Homework(id, subject, text, date, priority = priority)
 }
+@Serializable data class PortableFile(val name: String, val data: String) {
+    fun bytes(): ByteArray = Base64.getDecoder().decode(data)
+    fun valid(): Boolean = name.isNotBlank() && name !in listOf(".", "..") && name.toByteArray().size <= 240 &&
+        name.none { it in "/\\:" || it.isISOControl() }
+}
 @Serializable data class PortableStudy(val version: Int, val notes: Map<String, String>, val localTasks: List<PortableTask>,
     val done: List<String>, val notebook: List<StudyEntryItem>, val checklists: Map<String, List<StudyEntryItem>>,
-    val reminders: List<StudyEntryItem>, val goals: List<StudyEntryItem>, val flashcards: List<StudyEntryItem>) {
-    constructor(data: Snapshot) : this(1, data.notes, data.localTasks.map(::PortableTask),
+    val reminders: List<StudyEntryItem>, val goals: List<StudyEntryItem>, val flashcards: List<StudyEntryItem>, val files: List<PortableFile>? = null) {
+    constructor(data: Snapshot, files: List<PortableFile>? = null) : this(if (files == null) 1 else 2, data.notes, data.localTasks.map(::PortableTask),
         data.done.intersect(data.localTasks.map(Homework::id).toSet()).toList(), data.study.notebook, data.study.checklists,
-        data.study.reminders, data.study.goals, data.study.flashcards)
+        data.study.reminders, data.study.goals, data.study.flashcards, files)
     fun merge(data: Snapshot): Snapshot {
         fun unique(old: List<StudyEntryItem>, incoming: List<StudyEntryItem>) = (old + incoming).filter { it.id.isNotEmpty() }.distinctBy { it.id }
         val tasks = (data.localTasks + localTasks.filter { it.id.startsWith("local-") }.map { it.item() }).distinctBy { it.id }
@@ -37,6 +42,18 @@ object StudyBackup {
     private val random = SecureRandom()
     private val aad = "eekrDnevnik.backup.v1".toByteArray()
     private const val MAX = 16 * 1024 * 1024
+    const val FILE_LIMIT = 8 * 1024 * 1024
+    fun validate(files: List<PortableFile>?) {
+        if (files == null) return
+        require(files.size <= 200)
+        var total = 0
+        files.forEach { file ->
+            require(file.valid() && file.data.length <= (FILE_LIMIT - total + 2L) / 3 * 4)
+            val bytes = file.bytes()
+            require(bytes.size <= FILE_LIMIT - total)
+            total += bytes.size
+        }
+    }
     private fun key(password: String, salt: ByteArray): SecretKeySpec {
         require(password.toByteArray().size in 12..1024 && salt.size == 16)
         val spec = PBEKeySpec(password.toCharArray(), salt, 600_000, 256)
@@ -46,6 +63,7 @@ object StudyBackup {
         } finally { spec.clearPassword() }
     }
     fun seal(payload: PortableStudy, password: String): String {
+        validate(payload.files)
         val bytes = json.encodeToString(payload).toByteArray()
         require(bytes.size <= MAX)
         val salt = ByteArray(16).also(random::nextBytes)
@@ -66,6 +84,6 @@ object StudyBackup {
         cipher.init(Cipher.DECRYPT_MODE, key(password, salt), GCMParameterSpec(128, combined.copyOfRange(0, 12)))
         cipher.updateAAD(aad)
         val bytes = cipher.doFinal(combined, 12, combined.size - 12)
-        return json.decodeFromString<PortableStudy>(bytes.toString(Charsets.UTF_8)).also { require(it.version == 1) }
+        return json.decodeFromString<PortableStudy>(bytes.toString(Charsets.UTF_8)).also { require(it.version in listOf(1,2) && (it.version == 2 || it.files == null)); validate(it.files) }
     }
 }

@@ -68,6 +68,16 @@ class AcademicCoreTest {
         assertTrue(prefs.allowsNotice("room", EventCategory.SCHEDULE))
         assertFalse(prefs.copy(enabledEvents = listOf(EventCategory.GRADES)).allowsNotice("start", EventCategory.SCHEDULE))
     }
+    @Test fun portableFilesAndTraversalProtection() {
+        val fixture = javaClass.getResource("/study-backup-v2.json")!!.readText()
+        val opened = StudyBackup.open(fixture, "fixture-demo-passphrase")
+        assertEquals(2, opened.version)
+        assertEquals("пример.txt", opened.files?.first()?.name)
+        assertEquals("Учебный файл", opened.files?.first()?.bytes()?.toString(Charsets.UTF_8))
+        assertTrue(runCatching { StudyBackup.validate(listOf(PortableFile("../bad", ""))) }.isFailure)
+        val big = java.util.Base64.getEncoder().encodeToString(ByteArray(StudyBackup.FILE_LIMIT + 1))
+        assertTrue(runCatching { StudyBackup.validate(listOf(PortableFile("big", big))) }.isFailure)
+    }
     @Test fun portableEncryptedBackup() {
         val fixture = javaClass.getResource("/study-backup.json")!!.readText()
         val password = "fixture-demo-passphrase"

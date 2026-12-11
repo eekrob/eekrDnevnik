@@ -57,6 +57,29 @@ enum StudyFiles {
             return target
         } catch { try? FileManager.default.removeItem(at: dir); throw error }
     }
+    static func backupFiles(_ owner: String) throws -> [PortableFile] {
+        let urls = list(owner)
+        guard urls.count <= 200 else { throw StudyBackup.Failure.invalid }
+        var files = [PortableFile]()
+        var total = 0
+        for url in urls {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isSymbolicLinkKey])
+            guard values.isSymbolicLink != true, let size = values.fileSize, size <= StudyBackup.fileLimit - total else { throw StudyBackup.Failure.invalid }
+            let bytes = try Data(contentsOf: url, options: [.mappedIfSafe])
+            guard bytes.count <= StudyBackup.fileLimit - total else { throw StudyBackup.Failure.invalid }
+            total += bytes.count
+            files.append(PortableFile(name: url.lastPathComponent, data: bytes))
+        }
+        try StudyBackup.validate(files)
+        return files
+    }
+    static func restoreFile(_ file: PortableFile, owner: String) throws {
+        guard file.valid else { throw StudyBackup.Failure.invalid }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try file.data.write(to: url, options: [.atomic, .completeFileProtection])
+        _ = try save(url, name: file.name, owner: owner)
+    }
     static func remove(_ url: URL) throws { try FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
     @MainActor static func download(_ attachment: Attachment, owner: String, progress: @escaping @Sendable (Double?) -> Void) async throws -> URL {
         guard attachment.downloadAvailable, let url = URL(string: attachment.url), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil else { throw StudyFileError.invalidLink }

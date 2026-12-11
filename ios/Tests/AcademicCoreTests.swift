@@ -76,6 +76,16 @@ final class AcademicCoreTests: XCTestCase {
         prefs.enabledEvents = [.grades]
         XCTAssertFalse(prefs.allowsNotice("start", category: .schedule))
     }
+    func testPortableFilesAndTraversalProtection() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let fixture = try Data(contentsOf: root.appendingPathComponent("shared/fixtures/study-backup-v2.json"))
+        let opened = try StudyBackup.open(fixture, password: "fixture-demo-passphrase")
+        XCTAssertEqual(opened.version, 2)
+        XCTAssertEqual(opened.files?.first?.name, "пример.txt")
+        XCTAssertEqual(opened.files?.first?.data, Data("Учебный файл".utf8))
+        XCTAssertThrowsError(try StudyBackup.validate([PortableFile(name: "../bad", data: Data())]))
+        XCTAssertThrowsError(try StudyBackup.validate([PortableFile(name: "big", data: Data(count: StudyBackup.fileLimit+1))]))
+    }
     func testPortableEncryptedBackup() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fixture = try Data(contentsOf: root.appendingPathComponent("shared/fixtures/study-backup.json"))

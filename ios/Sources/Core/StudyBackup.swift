@@ -31,6 +31,14 @@ struct PortableTask: Codable, Sendable {
     }
     var item: Homework { Homework(id: id, subject: subject, text: text, date: date, priority: priority) }
 }
+struct PortableFile: Codable, Sendable {
+    let name: String
+    let data: Data
+    var valid: Bool {
+        !name.isEmpty && name != "." && name != ".." && name.utf8.count <= 240 &&
+        name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:").union(.controlCharacters)) == nil
+    }
+}
 struct PortableStudy: Codable, Sendable {
     let version: Int
     let notes: [String: String]
@@ -41,9 +49,11 @@ struct PortableStudy: Codable, Sendable {
     let reminders: [PortableEntry]
     let goals: [PortableEntry]
     let flashcards: [PortableEntry]
-    init(_ data: Snapshot) {
+    let files: [PortableFile]?
+    init(_ data: Snapshot, files: [PortableFile]? = nil) {
         let workspace = data.study ?? StudyWorkspace()
-        version = 1
+        version = files == nil ? 1 : 2
+        self.files = files
         notes = data.notes
         localTasks = data.localTasks.map(PortableTask.init)
         done = Array(data.done.intersection(Set(data.localTasks.map(\.id))))
@@ -75,6 +85,14 @@ enum StudyBackup {
     private struct Envelope: Codable { let version: Int; let salt: Data; let combined: Data }
     private static let aad = Data("eekrDnevnik.backup.v1".utf8)
     private static let maxSize = 16 * 1024 * 1024
+    static let fileLimit = 8 * 1024 * 1024
+    static func validate(_ files: [PortableFile]?) throws {
+        guard let files else { return }; guard files.count <= 200 else { throw Failure.invalid }
+        var total = 0
+        for file in files {
+            guard file.valid, file.data.count <= fileLimit - total else { throw Failure.invalid }; total += file.data.count
+        }
+    }
     enum Failure: Error, LocalizedError {
         case invalid
         var errorDescription: String? { "Проверь пароль и формат резервной копии" }
@@ -99,6 +117,7 @@ enum StudyBackup {
         return SymmetricKey(data: bytes)
     }
     static func seal(_ payload: PortableStudy, password: String) throws -> Data {
+        try validate(payload.files)
         let bytes = try JSONEncoder().encode(payload)
         guard bytes.count <= maxSize else { throw Failure.invalid }
         var salt = Data(count: 16)
@@ -115,7 +134,8 @@ enum StudyBackup {
         let box = try AES.GCM.SealedBox(combined: envelope.combined)
         let bytes = try AES.GCM.open(box, using: key(password, salt: envelope.salt), authenticating: aad)
         let payload = try JSONDecoder().decode(PortableStudy.self, from: bytes)
-        guard payload.version == 1 else { throw Failure.invalid }
+        guard [1,2].contains(payload.version), payload.version == 2 || payload.files == nil else { throw Failure.invalid }
+        try validate(payload.files)
         return payload
     }
 }

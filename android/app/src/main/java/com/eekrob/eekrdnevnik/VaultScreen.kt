@@ -24,6 +24,7 @@ fun VaultDialog(state: AppState, close: () -> Unit) {
     var encoded by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var includeFiles by remember { mutableStateOf(false) }
     val owner = state.account?.cacheKey ?: if (state.manual) "manual" else null
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -51,16 +52,22 @@ fun VaultDialog(state: AppState, close: () -> Unit) {
     val valid = password.toByteArray().size in 12..1024
     AlertDialog(onDismissRequest = close, title = { Text("eekr Vault") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Caption("Конспекты, цели, карточки, напоминания и локальные задания. Без токенов, файлов, профиля и удалённого журнала.")
+            Caption("Конспекты, цели, карточки, напоминания и локальные задания. Без токенов, профиля и удалённого журнала.")
             Caption("AES-GCM · пароль копии. Существующие локальные записи при импорте сохраняются.")
+            EekrToggle("Включить файлы библиотеки (до 8 МБ)", includeFiles) { includeFiles = it }
             EekrField(password, { password = it }, "Пароль копии (от 12 байт)", secure = true)
             EekrButton("Создать зашифрованную копию", enabled = valid && !busy && !state.demo) {
-                val payload = PortableStudy(state.data)
+                val snapshot = state.data
+                val fileOwner = state.account?.id ?: "manual"
+                val copyFiles = includeFiles
                 val secret = password
                 scope.launch {
                     busy = true
                     try {
-                        val text = withContext(Dispatchers.Default) { StudyBackup.seal(payload, secret) }
+                        val files = if (copyFiles) StudyFiles.backupFiles(context, fileOwner) else null
+                        val text = withContext(Dispatchers.Default) { StudyBackup.seal(PortableStudy(snapshot, files), secret) }
+                        val active = context.dnevnik.state.value
+                        if ((active.account?.cacheKey ?: if (active.manual) "manual" else null) != owner) { message = "Аккаунт изменился"; return@launch }
                         val file = withContext(Dispatchers.IO) {
                             val dir = context.cacheDir.resolve("schedule").apply { mkdirs() }
                             dir.resolve("eekr-backup-${java.util.UUID.randomUUID()}.json").apply { writeText(text) }
@@ -70,7 +77,7 @@ fun VaultDialog(state: AppState, close: () -> Unit) {
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Резервная копия"))
                         message = "Копия готова"
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (_: Exception) { message = "Не удалось создать копию" }
+                    catch (_: Exception) { message = "Не удалось создать копию. Проверь размер данных и лимит файлов 8 МБ." }
                     finally { busy = false }
                 }
             }
@@ -84,8 +91,13 @@ fun VaultDialog(state: AppState, close: () -> Unit) {
                         val data = withContext(Dispatchers.Default) { StudyBackup.open(input, secret) }
                         val current = context.dnevnik.state.value
                         if ((current.account?.cacheKey ?: if (current.manual) "manual" else null) != owner || current.manual != state.manual) { message = "Аккаунт изменился"; return@launch }
+                        for (file in data.files.orEmpty()) {
+                            val active = context.dnevnik.state.value
+                            if ((active.account?.cacheKey ?: if (active.manual) "manual" else null) != owner) { message = "Аккаунт изменился, импорт остановлен"; return@launch }
+                            StudyFiles.restoreFile(context, state.account?.id ?: "manual", file)
+                        }
                         context.dnevnik.editData(owner) { data.merge(it) }
-                        password = ""; encoded = ""; message = "Локальные данные объединены"
+                        password = ""; encoded = ""; message = "Локальные данные объединены · файлов: " + data.files.orEmpty().size
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (_: Exception) { message = "Неверный пароль или повреждённая копия" }
                     finally { busy = false }
