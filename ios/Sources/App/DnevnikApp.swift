@@ -26,12 +26,11 @@ import UserNotifications
                     guard scenePhase == .active else { return }
                     await store.replanNotifications()
                     while !Task.isCancelled {
-                        let nextPoll = ContinuousClock.now.advanced(by: .seconds(60))
                         await store.refresh()
                         guard !Task.isCancelled else { return }
                         store.checkDeadlines()
                         await store.checkReleaseIfNeeded()
-                        do { try await ContinuousClock().sleep(until: max(nextPoll, ContinuousClock.now.advanced(by: .seconds(1)))) }
+                        do { try await Task.sleep(for: .seconds(60)) }
                         catch { return }
                     }
                 }
