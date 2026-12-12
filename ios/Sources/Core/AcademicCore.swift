@@ -46,6 +46,24 @@ extension SyncMode {
         self == .economy ? economy : 60_000
     }
 }
+// An accepted request is not proof that a notification arrived at the device.
+enum NoticeReceipt: String, Codable, Sendable {
+    case submitting, rejected, pending, received, unconfirmed
+}
+struct NoticeTestRecord: Codable, Sendable {
+    let id: String
+    let due: Date
+    var accepted: Bool? = nil
+    var received: Bool = false
+    var error: String? = nil
+    func receipt(now: Date, pending: Bool, delivered: Bool) -> NoticeReceipt {
+        if received || delivered { return .received }
+        if accepted == false { return .rejected }
+        if pending { return .pending }
+        if accepted == nil { return .submitting }
+        return now <= due.addingTimeInterval(5) ? .submitting : .unconfirmed
+    }
+}
 enum NoticeProfile: String, CaseIterable, Sendable {
     case all, schedule, grades, important, quiet, custom
     var label: String {
@@ -183,6 +201,21 @@ extension Snapshot {
         sections[section.rawValue] = info
         syncSections = sections
     }
+    // Migration deliberately leaves the queue empty: existing historical events are not sent again.
+    mutating func enqueueNotices(_ incoming: [AcademicEvent], previouslyKnown: Set<String>,
+                                 prefs: Preferences, clock: StudyClock, now: Date) {
+        guard prefs.notifications, !prefs.quiet, prefs.allowsDay(now, clock: clock) else { return }
+        let ids = incoming.filter { !previouslyKnown.contains($0.id) && prefs.shouldNotify($0) }.map(\.id)
+        guard !ids.isEmpty else { return }
+        queuedNoticeIds = (queuedNoticeIds ?? []).union(ids)
+    }
+    func pendingNotices(prefs: Preferences, clock: StudyClock, now: Date) -> [AcademicEvent] {
+        guard prefs.notifications, !prefs.quiet, prefs.allowsDay(now, clock: clock) else { return [] }
+        let ids = queuedNoticeIds ?? []
+        return (events ?? []).filter {
+            ids.contains($0.id) && $0.detected >= epochMs(now) - 86_400_000 && prefs.shouldNotify($0)
+        }.sorted { ($0.detected, $0.id) < ($1.detected, $1.id) }
+    }
     mutating func appendEvents(_ incoming: [AcademicEvent], at: Int64, retention: Int) {
         var seen = Set<String>()
         let threshold = at - Int64(max(1, min(365, retention))) * 86_400_000
@@ -288,6 +321,10 @@ extension Preferences {
         case .homework: return hideHomeworkDetails != false
         default: return hidePersonalDetails != false
         }
+    }
+    func shouldNotify(_ event: AcademicEvent) -> Bool {
+        !event.read && !event.archived && allowsNotice(event) &&
+        !(event.title == "Приближается срок задания" && allowsNotice("homework", category: .homework))
     }
     func allowsNotice(_ id: String, category: EventCategory) -> Bool {
         (enabledEvents ?? EventCategory.allCases).contains(category) && !(disabledNoticeTypes ?? []).contains(id)

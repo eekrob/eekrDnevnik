@@ -29,3 +29,25 @@ xcrun simctl launch --terminate-running-process "$device" com.eekrob.eekrdnevnik
 sleep 3
 xcrun simctl io "$device" screenshot out/screenshots/iOS-journal.png
 test -s out/screenshots/iOS-journal.png
+
+
+# Local notifications are exercised through UserNotifications, not a simulated remote push.
+# Provisional permission is restricted to the DEBUG simulator path; no consent is bypassed on devices.
+data_dir="$(xcrun simctl get_app_container "$device" com.eekrob.eekrdnevnik data)"
+report="$data_dir/Documents/notification-smoke.json"
+rm -f "$report"
+xcrun simctl launch --terminate-running-process "$device" com.eekrob.eekrdnevnik -active.mode demo -preview.noticeTest YES
+for attempt in {1..40}; do
+  [[ -s "$report" ]] && break
+  sleep 1
+done
+test -s "$report"
+cp "$report" out/screenshots/iOS-notification-smoke.json
+python3 - "$report" <<'NOTICE'
+import json, sys
+with open(sys.argv[1]) as f:
+    result = json.load(f)
+print(json.dumps(result, ensure_ascii=False, indent=2))
+assert result["first"] in {"pending", "received"}, "iOS did not acknowledge the local notification"
+assert result["last"] == "received", "No foreground callback or delivered notification from iOS"
+NOTICE

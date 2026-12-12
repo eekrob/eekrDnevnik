@@ -68,15 +68,49 @@ import UserNotifications
 
 @MainActor enum StudyNotifications {
     private static var revision = 0
+    private static var clearing: Task<Void, Never>?
     static let prefix = "eekr-study-"
+    private static let testKey = "eekr.notifications.latestTest"
+    private static var requestError: String?
+    private static var scheduleError: String?
+    private static var latestTest: NoticeTestRecord? {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: testKey) else { return nil }
+            return try? JSONDecoder().decode(NoticeTestRecord.self, from: data)
+        }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: testKey)
+            } else { UserDefaults.standard.removeObject(forKey: testKey) }
+        }
+    }
+    private static func errorCode(_ error: Error) -> String {
+        let failure = error as NSError
+        return "\(failure.domain) / \(failure.code)"
+    }
+    private static func allowed(_ settings: UNNotificationSettings) -> Bool {
+        [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+    }
     static func request() async -> Bool {
-        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        NotificationPresenter.install()
+        let center = UNUserNotificationCenter.current()
+        requestError = nil
+        do {
+            let settings = await center.notificationSettings()
+            if settings.authorizationStatus == .notDetermined || settings.authorizationStatus == .provisional {
+                _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+            }
+            return allowed(await center.notificationSettings())
+        } catch {
+            requestError = errorCode(error)
+            return false
+        }
     }
     static func permissionDescription() async -> String {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         switch settings.authorizationStatus {
         case .authorized:
-            return settings.alertSetting == .enabled ? "Разрешены" : "Разрешены без баннеров"
+            return settings.alertSetting == .enabled && settings.alertStyle != .none ? "Разрешены" : "Разрешены без баннеров"
         case .provisional: return "Тихая доставка (предварительный доступ)"
         case .ephemeral: return "Временное разрешение"
         case .denied: return "Запрещены в настройках iOS"
@@ -84,24 +118,75 @@ import UserNotifications
         @unknown default: return "Не удалось определить разрешение"
         }
     }
+    static func diagnostics() async -> String {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        let pending = await center.pendingNotificationRequests().filter { owned($0.identifier) }.count
+        let delivered = await center.deliveredNotifications().filter { owned($0.request.identifier) }.count
+        func label(_ value: UNNotificationSetting) -> String {
+            switch value {
+            case .enabled: "вкл."
+            case .disabled: "выкл."
+            default: "недоступно"
+            }
+        }
+        let style: String
+        switch settings.alertStyle {
+        case .none: style = "нет"
+        case .banner: style = "баннер"
+        case .alert: style = "предупреждение"
+        @unknown default: style = "неизвестно"
+        }
+        var lines = [
+            "Баннеры: " + label(settings.alertSetting) + " (" + style + ")" + " · экран блокировки: " + label(settings.lockScreenSetting),
+            "Центр уведомлений: " + label(settings.notificationCenterSetting) + " · звук: " + label(settings.soundSetting),
+            "Сводка iOS: " + label(settings.scheduledDeliverySetting),
+            "В очереди iOS: \(pending) · в центре: \(delivered)",
+            "Обработчик приложения: " + (center.delegate === NotificationPresenter.shared ? "подключён" : "не подключён")
+        ]
+        if let requestError { lines.append("Ошибка разрешения: " + requestError) }
+        if let scheduleError { lines.append("Ошибка планирования: " + scheduleError) }
+        return lines.joined(separator: "\n")
+    }
+    private static func owned(_ id: String) -> Bool {
+        id.hasPrefix(prefix) || id.hasPrefix("eekr-event-") || id.hasPrefix("event-") || id.hasPrefix("eekr-test")
+    }
+    private static func academic(_ request: UNNotificationRequest) -> Bool {
+        request.identifier.hasPrefix(prefix) || request.identifier.hasPrefix("eekr-event-") ||
+        (request.identifier.hasPrefix("event-") && request.content.userInfo["eventId"] is String)
+    }
+    static func recordObservation(_ id: String) {
+        guard var record = latestTest, record.id == id else { return }
+        record.received = true
+        latestTest = record
+    }
     static func clear() {
         revision += 1
-        let center = UNUserNotificationCenter.current()
-        center.removeAllDeliveredNotifications()
-        center.removeAllPendingNotificationRequests()
+        let previous = clearing
+        clearing = Task {
+            await previous?.value
+            let center = UNUserNotificationCenter.current()
+            let pending = await center.pendingNotificationRequests()
+            let delivered = await center.deliveredNotifications()
+            center.removePendingNotificationRequests(withIdentifiers: pending.filter { academic($0) }.map(\.identifier))
+            center.removeDeliveredNotifications(withIdentifiers: delivered.filter { academic($0.request) }.map { $0.request.identifier })
+        }
     }
     static func plan(_ snapshot: Snapshot, _ prefs: Preferences, clock: StudyClock) async {
         revision += 1
         let current = revision
+        await clearing?.value
+        guard current == revision else { return }
         let center = UNUserNotificationCenter.current()
         let pending = await center.pendingNotificationRequests()
         let old = pending.filter { $0.identifier.hasPrefix(prefix) }.map(\.identifier)
         let eventById = Dictionary((snapshot.events ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let obsoleteEvents = pending.filter { item in
-            guard item.identifier.hasPrefix("event-") else { return false }
+            guard academic(item), !item.identifier.hasPrefix(prefix) else { return false }
             if !prefs.notifications || prefs.quiet { return true }
-            guard let event = (item.content.userInfo["eventId"] as? String).flatMap({ eventById[$0] }) else { return false }
-            return event.archived || event.read || !prefs.allowsNotice(event)
+            let ids = (item.content.userInfo["eventIds"] as? [String]) ?? (item.content.userInfo["eventId"] as? String).map { [$0] } ?? []
+            guard !ids.isEmpty else { return false }
+            return ids.allSatisfy { id in eventById[id].map { !prefs.shouldNotify($0) } ?? true }
         }.map(\.identifier)
         guard current == revision else { return }
         center.removePendingNotificationRequests(withIdentifiers: obsoleteEvents)
@@ -109,6 +194,8 @@ import UserNotifications
             center.removePendingNotificationRequests(withIdentifiers: old)
             return
         }
+        guard allowed(await center.notificationSettings()), current == revision else { return }
+        scheduleError = nil
         let now = Date()
         let today = clock.day(now)
         var events = [(String, String, Date, String)]()
@@ -157,45 +244,135 @@ import UserNotifications
             var components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: event.2)
             components.timeZone = clock.zone
             let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-            try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+            do { try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) }
+            catch { scheduleError = errorCode(error) }
         }
     }
-    @discardableResult static func test() async -> String {
-        guard await request() else { return "iOS не разрешила уведомления. Открой системные настройки." }
+    static func test(delay: TimeInterval = 0, requestPermission: Bool = true) async -> String {
+        NotificationPresenter.install()
+        let center = UNUserNotificationCenter.current()
+        let id = "eekr-test-" + UUID().uuidString
+        let previous = latestTest?.id
+        latestTest = NoticeTestRecord(id: id, due: Date().addingTimeInterval(delay))
+        if let previous {
+            center.removePendingNotificationRequests(withIdentifiers: [previous])
+            center.removeDeliveredNotifications(withIdentifiers: [previous])
+        }
+        let authorized: Bool
+        if requestPermission { authorized = await request() }
+        else { authorized = allowed(await center.notificationSettings()) }
+        guard var record = latestTest, record.id == id else { return "Тест заменён новым запросом" }
+        guard authorized else {
+            record.accepted = false
+            record.error = requestError ?? "Нет системного разрешения на локальные уведомления"
+            latestTest = record
+            return "iOS не разрешила уведомления: " + (record.error ?? "неизвестная ошибка")
+        }
+        // Start the countdown after the system permission dialogue is closed.
+        record = NoticeTestRecord(id: id, due: Date().addingTimeInterval(delay))
+        latestTest = record
         let content = UNMutableNotificationContent()
         content.title = "eekrDnevnik"
-        content.body = "Проверка уведомлений"
+        content.body = "Проверка локальных уведомлений"
         content.sound = .default
+        content.interruptionLevel = .active
+        let trigger = delay > 0 ? UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false) : nil
         do {
-            try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "eekr-test", content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)))
-            return "Тестовое уведомление запланировано через секунду."
+            try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+            if var current = latestTest, current.id == id {
+                current.accepted = true
+                latestTest = current
+            }
+            return delay > 0 ? "Запрос принят iOS. Сверни приложение и подожди \(Int(delay)) с." : "Запрос принят iOS. Проверяем доставку…"
         } catch {
-            return "iOS не приняла тестовое уведомление: " + error.localizedDescription
+            if var current = latestTest, current.id == id {
+                current.accepted = false
+                current.error = errorCode(error)
+                latestTest = current
+            }
+            return "iOS отклонила уведомление: " + errorCode(error)
         }
     }
-    static func events(_ events: [AcademicEvent], _ prefs: Preferences, clock: StudyClock) async {
-        guard prefs.notifications, !prefs.quiet, prefs.allowsDay(Date(), clock: clock) else { return }
+    static func testReceipt() async -> (NoticeReceipt, String)? {
+        guard let record = latestTest else { return nil }
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests().contains { $0.identifier == record.id }
+        let delivered = await center.deliveredNotifications().contains { $0.request.identifier == record.id }
+        if delivered { recordObservation(record.id) }
+        guard let current = latestTest, current.id == record.id else { return nil }
+        let receipt = current.receipt(now: Date(), pending: pending, delivered: delivered)
+        let message: String
+        switch receipt {
+        case .submitting: message = "Запрос отправляется или ожидает подтверждения"
+        case .rejected: message = "Запрос отклонён: " + (current.error ?? "неизвестная ошибка")
+        case .pending: message = "iOS подтвердила запрос в очереди"
+        case .received: message = "Получение подтверждено системой (баннер мог быть скрыт настройками iOS)"
+        case .unconfirmed: message = "Запрос принят, но получение не подтверждено. Проверь баннеры, сводку, Фокусирование и способ установки."
+        }
+        return (receipt, message)
+    }
+    #if DEBUG && targetEnvironment(simulator)
+    static func simulatorSmoke() async {
+        let center = UNUserNotificationCenter.current()
+        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge, .provisional])
+        let result = await test(delay: 8, requestPermission: false)
+        let first = await testReceipt()
+        try? await Task.sleep(for: .seconds(12))
+        let last = await testReceipt()
+        let report: [String: String] = [
+            "schedule": result, "first": first?.0.rawValue ?? "none", "last": last?.0.rawValue ?? "none",
+            "diagnostics": await diagnostics()
+        ]
+        if let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+           let data = try? JSONEncoder().encode(report) {
+            try? data.write(to: folder.appendingPathComponent("notification-smoke.json"), options: .atomic)
+        }
+    }
+    #endif
+
+    // Return only IDs acknowledged by the OS (or already present in its queue/centre).
+    // The store retains every failed event for retry, with stable IDs and a bounded age.
+    static func events(_ events: [AcademicEvent], _ prefs: Preferences, clock: StudyClock) async -> Set<String> {
+        guard !events.isEmpty, prefs.notifications, !prefs.quiet, prefs.allowsDay(Date(), clock: clock) else { return [] }
         let current = revision
-        var items = events.filter { prefs.allowsNotice($0) && !($0.title == "Приближается срок задания" && prefs.allowsNotice("homework", category: .homework)) }
-        let grades = items.filter { $0.category == .grades }
+        await clearing?.value
+        guard current == revision else { return [] }
+        let center = UNUserNotificationCenter.current()
+        guard allowed(await center.notificationSettings()), current == revision else { return [] }
+        let pending = await center.pendingNotificationRequests()
+        let delivered = await center.deliveredNotifications()
+        guard current == revision else { return [] }
+        var accepted = Set<String>()
+        for item in pending + delivered.map(\.request) where academic(item) && !item.identifier.hasPrefix(prefix) {
+            if let ids = item.content.userInfo["eventIds"] as? [String] { accepted.formUnion(ids) }
+            else if let id = item.content.userInfo["eventId"] as? String { accepted.insert(id) }
+        }
+        let eligible = events.filter { prefs.shouldNotify($0) }
+        var items = eligible.filter { !accepted.contains($0.id) }.map { ($0, [$0.id]) }
+        let grades = items.filter { $0.0.category == .grades }
         if prefs.groupGradeNotifications == true && grades.count > 1 {
-            items.removeAll { $0.category == .grades }
-            items.append(AcademicEvent(id: "digest-" + grades[0].id, category: .grades, objectId: "",
-                                       title: "Изменения оценок", detail: "Записей: \(grades.count)", detected: grades[0].detected))
+            items.removeAll { $0.0.category == .grades }
+            let ids = grades.flatMap { $0.1 }
+            items.append((AcademicEvent(id: "digest-" + grades[0].0.id, category: .grades, objectId: "",
+                                       title: "Изменения оценок", detail: "Записей: \(grades.count)", detected: grades[0].0.detected), ids))
         }
         let quietEnd = NotificationEngine.quietEnd(now: Date(), clock: clock, start: prefs.quietStart, end: prefs.quietEnd)
-        if let quietEnd, !prefs.allowsDay(quietEnd, clock: clock) { return }
-        for event in items {
-            guard current == revision else { return }
+        if let quietEnd, !prefs.allowsDay(quietEnd, clock: clock) { return Set(events.map(\.id)) }
+        for (event, ids) in items {
+            guard current == revision else { break }
             let content = UNMutableNotificationContent()
             content.title = event.title
             content.body = prefs.redact(event.category) ? "Открой eekrDnevnik для подробностей" : event.detail
             content.sound = prefs.noticeSound == false ? nil : .default
             content.threadIdentifier = event.category.rawValue
-            content.userInfo = ["eventId": event.id]
+            content.userInfo = ["eventId": ids[0], "eventIds": ids]
             let trigger = quietEnd.map { UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0.timeIntervalSinceNow), repeats: false) }
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "event-" + event.id, content: content, trigger: trigger))
+            do {
+                try await center.add(UNNotificationRequest(identifier: "eekr-event-" + event.id, content: content, trigger: trigger))
+                accepted.formUnion(ids)
+            } catch { scheduleError = errorCode(error) }
         }
+        return accepted.intersection(events.map(\.id))
     }
 
 }

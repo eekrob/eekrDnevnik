@@ -24,11 +24,19 @@ import UserNotifications
                 }
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }
+                    NotificationPresenter.install()
+                    #if DEBUG && targetEnvironment(simulator)
+                    if UserDefaults.standard.bool(forKey: "preview.noticeTest") {
+                        await StudyNotifications.simulatorSmoke()
+                        return
+                    }
+                    #endif
                     await store.replanNotifications()
                     while !Task.isCancelled {
                         await store.refresh()
                         guard !Task.isCancelled else { return }
                         store.checkDeadlines()
+                        await store.flushNotifications()
                         #if EEKR_LIVE_ACTIVITIES
                         await store.updateLiveActivity()
                         #endif
@@ -45,6 +53,7 @@ import UserNotifications
             await BackgroundSync.plan()
             await store.refresh(background: true)
             await store.checkDeadlines()
+            await store.flushNotifications()
         }
     }
 }
@@ -429,19 +438,32 @@ extension Date.FormatStyle {
 }
 
 
-final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+final class NotificationDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        UNUserNotificationCenter.current().delegate = self
+        NotificationPresenter.install()
         return true
+    }
+}
+
+// UNUserNotificationCenter's delegate is weak; retain a dedicated presenter independently of SwiftUI.
+final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
+    @MainActor static let shared = NotificationPresenter()
+    @MainActor static func install() {
+        UNUserNotificationCenter.current().delegate = shared
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler(notification.request.content.sound == nil ? [.banner, .list] : [.banner, .list, .sound])
+        let id = notification.request.identifier
+        let options: UNNotificationPresentationOptions = notification.request.content.sound == nil ? [.banner, .list] : [.banner, .list, .sound]
+        completionHandler(options)
+        Task { @MainActor in StudyNotifications.recordObservation(id) }
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let id = response.notification.request.content.userInfo["eventId"] as? String
+        let requestID = response.notification.request.identifier
         Task { @MainActor in
+            StudyNotifications.recordObservation(requestID)
             if let id { DnevnikStore.shared.focusedEvent = id }
         }
         completionHandler()

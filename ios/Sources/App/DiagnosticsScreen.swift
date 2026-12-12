@@ -16,7 +16,11 @@ struct DiagnosticsDetails: View {
         EekrCaption("Фоновая задача · " + (pending.map { $0 ? "запланирована" : "нет запроса" } ?? "проверяется"))
         if #available(iOS 26.0, *) { EekrCaption("Графика · поддерживается нативный Liquid Glass") }
         else { EekrCaption("Графика · eekr Glass") }
-        EekrCaption("Расширения виджетов и Live Activities отсутствуют; App Intents включены в основное приложение")
+        #if EEKR_LIVE_ACTIVITIES
+        EekrCaption("Live Activities: " + (LiveController.enabled ? "доступны" : "отключены в iOS"))
+        #else
+        EekrCaption("Lite · без расширений; App Intents в основном приложении")
+        #endif
         Button("Проверить API") { Task { await store.refresh(force: true) } }.buttonStyle(EekrButtonStyle()).disabled(store.account == nil || store.busy)
         Button("Проверить хранилище") {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("eekr-check-" + UUID().uuidString)

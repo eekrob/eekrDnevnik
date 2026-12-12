@@ -20,6 +20,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
     private var database: Storage?
     private let api = DnevnikClient()
     private var generation = UUID()
+    private var flushingNotices: UUID?
     private let defaults = UserDefaults.standard
     private var schoolZoneAttempts = [String: Int64]()
     var clock: StudyClock {
@@ -53,11 +54,9 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         downloads.onResult = { [weak self] scope, name, succeeded in
             guard let self, let scope, scope == (self.account?.cacheKey ?? self.mode), !self.demo else { return }
             let now = epochMs()
-            let id = self.generation
             let event = AcademicEvent(id: "file-" + UUID().uuidString, category: .system, objectId: "files",
                 title: succeeded ? "Файл загружен" : "Ошибка загрузки файла", detail: name, detected: now)
-            self.edit { $0.appendEvents([event], at: now, retention: self.prefs.historyDays ?? 90) }
-            Task { if self.generation == id { await StudyNotifications.events([event], self.prefs, clock: self.clock) } }
+            self.edit(additionalEvents: [event]) { _ in }
         }
     }
 
@@ -89,6 +88,28 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         #endif
         guard linked, !demo else { return }
         await StudyNotifications.plan(data, prefs, clock: clock)
+        await flushNotifications()
+    }
+
+    func flushNotifications() async {
+        guard linked, !demo, let database, flushingNotices != generation,
+              let queued = data.queuedNoticeIds, !queued.isEmpty else { return }
+        let id = generation
+        flushingNotices = id
+        defer { if flushingNotices == id { flushingNotices = nil } }
+        let pending = data.pendingNotices(prefs: prefs, clock: clock, now: Date())
+        let eligible = Set(pending.map(\.id))
+        let accepted = await StudyNotifications.events(pending, prefs, clock: clock)
+        guard generation == id else { return }
+        let finished = queued.subtracting(eligible).union(accepted)
+        guard !finished.isEmpty else { return }
+        var next = data
+        next.queuedNoticeIds = (data.queuedNoticeIds ?? []).subtracting(finished)
+        do {
+            let key = account?.cacheKey ?? "manual"
+            try database.put(next, key: "snapshot-" + key, owner: account?.id ?? key)
+            data = next
+        } catch { status = "Не удалось сохранить состояние уведомлений" }
     }
 
     private func setMode(_ id: String) {
@@ -347,6 +368,8 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 updated.weeks = Dictionary(uniqueKeysWithValues: updated.weeks.sorted { $0.value.fetched > $1.value.fetched }
                     .prefix(45).map { ($0.key, $0.value) })
                 updated.events = data.events
+                updated.queuedNoticeIds = data.queuedNoticeIds
+                updated.enqueueNotices(events, previouslyKnown: Set((data.events ?? []).map(\.id)), prefs: prefs, clock: clock, now: Date())
                 updated.appendEvents(events, at: now, retention: prefs.historyDays ?? 90)
                 updated.study = data.study
                 if let loadedPeriodId, let report = updated.analytics?[loadedPeriodId] {
@@ -365,8 +388,6 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 try database.put(updated, key: "snapshot-" + selected.cacheKey, owner: selected.id)
                 data = updated
                 await replanNotifications()
-                guard generation == id else { return }
-                await StudyNotifications.events(events, prefs, clock: self.clock)
                 guard generation == id else { return }
             }
             if let failure = errors.first(where: { $0.status == 401 }) ?? errors.first { await report(failure, generation: id) }
@@ -520,7 +541,10 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         change(&next)
         let now = epochMs()
         let newEvents = demo ? [] : EventEngine.goals(data, next, at: now) + additionalEvents
-        if !newEvents.isEmpty { next.appendEvents(newEvents, at: now, retention: prefs.historyDays ?? 90) }
+        if !newEvents.isEmpty {
+            next.enqueueNotices(newEvents, previouslyKnown: Set((data.events ?? []).map(\.id)), prefs: prefs, clock: clock, now: Date())
+            next.appendEvents(newEvents, at: now, retention: prefs.historyDays ?? 90)
+        }
         do {
             if !demo {
                 let key = account?.cacheKey ?? "manual"
@@ -531,7 +555,6 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
             Task {
                 guard generation == revision else { return }
                 await replanNotifications()
-                if generation == revision { await StudyNotifications.events(newEvents, prefs, clock: self.clock) }
             }
         } catch { status = "Не удалось сохранить изменение" }
     }

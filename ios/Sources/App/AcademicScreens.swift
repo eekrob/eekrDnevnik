@@ -430,6 +430,7 @@ struct AcademicSettings: View {
             if !noticeMessage.isEmpty { EekrCaption(noticeMessage) }
             Button("Запросить разрешение iOS") { requestNotices() }
                 .buttonStyle(EekrButtonStyle()).disabled(requestingNotices)
+            NotificationTestPanel()
             Toggle("Тихие часы", isOn: Binding(get: { store.prefs.quietStart != nil && store.prefs.quietEnd != nil }, set: { active in
                 store.configure { $0.quietStart = active ? 22 : nil; $0.quietEnd = active ? 7 : nil }
             }))
@@ -491,13 +492,7 @@ struct AcademicSettings: View {
             Toggle("Скрывать оценки", isOn: Binding(get: { store.prefs.hideGradeDetails != false }, set: { v in store.configure { $0.hideGradeDetails = v } }))
             Toggle("Скрывать задания", isOn: Binding(get: { store.prefs.hideHomeworkDetails != false }, set: { v in store.configure { $0.hideHomeworkDetails = v } }))
             Toggle("Скрывать другие личные данные", isOn: Binding(get: { store.prefs.hidePersonalDetails != false }, set: { v in store.configure { $0.hidePersonalDetails = v } }))
-            Button("Тестовое уведомление") {
-                Task {
-                    noticeMessage = await StudyNotifications.test()
-                    noticePermission = await StudyNotifications.permissionDescription()
-                }
-            }.buttonStyle(EekrButtonStyle()).disabled(requestingNotices)
-            Button("Системные настройки уведомлений") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }.buttonStyle(EekrButtonStyle())
+
         }
         .task(id: scenePhase) {
             if scenePhase == .active { noticePermission = await StudyNotifications.permissionDescription() }
@@ -512,6 +507,63 @@ struct AcademicSettings: View {
             noticeMessage = granted ? "Уведомления разрешены iOS." : "Разреши уведомления в системных настройках iOS."
             if granted { await store.replanNotifications() }
             requestingNotices = false
+        }
+    }
+}
+
+private struct NotificationTestPanel: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var report = ""
+    @State private var message = ""
+    @State private var receipt = ""
+    @State private var running = false
+    @State private var pollID = UUID()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button("Тестовое уведомление сейчас") { start(0) }
+                .buttonStyle(EekrButtonStyle()).disabled(running)
+            Button("Тест через 10 секунд (сверни приложение)") { start(10) }
+                .buttonStyle(EekrButtonStyle()).disabled(running)
+            if !message.isEmpty { EekrCaption(message) }
+            if !receipt.isEmpty { EekrCaption(receipt) }
+            DisclosureGroup("Диагностика доставки") {
+                EekrCaption(report.isEmpty ? "Проверяем разрешения…" : report)
+                Button("Обновить диагностику") { pollID = UUID() }.buttonStyle(EekrButtonStyle())
+                if !report.isEmpty {
+                    Button("Скопировать диагностику") {
+                        UIPasteboard.general.string = [message, receipt, report].filter { !$0.isEmpty }.joined(separator: "\n")
+                    }.buttonStyle(EekrButtonStyle())
+                }
+            }
+            Button("Системные настройки уведомлений") {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+            }.buttonStyle(EekrButtonStyle())
+            EekrCaption("В LiveContainer: удерживай карточку eekrDnevnik → Settings → Fixes → Fix Local Notification; разреши уведомления контейнеру в iOS. Системный баннер зависит от способа установки.")
+        }
+        .task(id: pollID) { await inspect() }
+        .task(id: phase) { if phase == .active { pollID = UUID() } }
+    }
+    private func start(_ delay: TimeInterval) {
+        guard !running else { return }
+        running = true
+        receipt = ""
+        message = "Проверяем разрешение iOS…"
+        Task {
+            message = await StudyNotifications.test(delay: delay)
+            running = false
+            pollID = UUID()
+        }
+    }
+    private func inspect() async {
+        guard phase == .active else { return }
+        for _ in 0..<20 {
+            guard !Task.isCancelled else { return }
+            let result = await StudyNotifications.testReceipt()
+            receipt = result?.1 ?? ""
+            report = await StudyNotifications.diagnostics()
+            guard let state = result?.0, state == .pending || state == .submitting else { return }
+            do { try await Task.sleep(for: .seconds(1)) }
+            catch { return }
         }
     }
 }

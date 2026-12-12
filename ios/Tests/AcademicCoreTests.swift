@@ -95,6 +95,41 @@ final class AcademicCoreTests: XCTestCase {
         NoticeProfile.all.apply(to: &prefs)
         XCTAssertTrue(prefs.allowsNotice("start", category: .schedule))
     }
+    func testNotificationReceiptDoesNotTreatAcceptedAsDelivered() {
+        let start = Date(timeIntervalSince1970: 100)
+        var record = NoticeTestRecord(id: "test", due: start.addingTimeInterval(10))
+        XCTAssertEqual(record.receipt(now: start, pending: false, delivered: false), .submitting)
+        record.accepted = true
+        XCTAssertEqual(record.receipt(now: start, pending: true, delivered: false), .pending)
+        XCTAssertEqual(record.receipt(now: start.addingTimeInterval(20), pending: false, delivered: false), .unconfirmed)
+        XCTAssertEqual(record.receipt(now: start, pending: false, delivered: true), .received)
+        record.received = true
+        XCTAssertEqual(record.receipt(now: start.addingTimeInterval(20), pending: false, delivered: false), .received)
+        record.received = false
+        record.accepted = false
+        XCTAssertEqual(record.receipt(now: start, pending: false, delivered: false), .rejected)
+    }
+    func testNoticeOutboxMigrationRetryAndFilters() throws {
+        let now = Date(timeIntervalSince1970: 100_000)
+        let clock = StudyClock(zone: TimeZone(secondsFromGMT: 0)!)
+        var prefs = Preferences()
+        NoticeProfile.all.apply(to: &prefs)
+        var snapshot = Snapshot()
+        let old = AcademicEvent(id: "old", category: .grades, objectId: "1", title: "Новая оценка", detail: "5", detected: epochMs(now))
+        let new = AcademicEvent(id: "new", category: .grades, objectId: "2", title: "Новая оценка", detail: "4", detected: epochMs(now))
+        snapshot.appendEvents([old], at: epochMs(now), retention: 90)
+        XCTAssertTrue(snapshot.pendingNotices(prefs: prefs, clock: clock, now: now).isEmpty)
+        snapshot.enqueueNotices([new, old, new], previouslyKnown: ["old"], prefs: prefs, clock: clock, now: now)
+        snapshot.appendEvents([new], at: epochMs(now), retention: 90)
+        let restored = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(restored.pendingNotices(prefs: prefs, clock: clock, now: now).map(\.id), ["new"])
+        XCTAssertTrue(restored.pendingNotices(prefs: prefs, clock: clock, now: now.addingTimeInterval(86_401)).isEmpty)
+        NoticeProfile.schedule.apply(to: &prefs)
+        XCTAssertTrue(restored.pendingNotices(prefs: prefs, clock: clock, now: now).isEmpty)
+        snapshot.queuedNoticeIds = []
+        NoticeProfile.all.apply(to: &prefs)
+        XCTAssertTrue(snapshot.pendingNotices(prefs: prefs, clock: clock, now: now).isEmpty)
+    }
     func testForegroundMinuteInterval() {
         for mode in [SyncMode.automatic, .wifi, .foreground] {
             XCTAssertEqual(mode.pollingInterval(economy: 3_600_000), 60_000)
