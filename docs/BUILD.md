@@ -34,3 +34,10 @@ PR строятся без персональных секретов подпи�
 ### Android OCR
 
 Tesseract4Android 4.9.0 собирается через ограниченный репозиторий JitPack. Задача prepareOcrModels скачивает только русскую и английскую модели tessdata_fast из закреплённого коммита, проверяя размер и Git object hash. Модели и LICENSE входят в APK; во время распознавания сеть не нужна. При первой сборке необходим доступ к JitPack и raw.githubusercontent.com. [Tesseract4Android](https://github.com/adaptech-cz/Tesseract4Android), [модели](https://github.com/tesseract-ocr/tessdata_fast/tree/87416418657359cb625c412a48b6e1d6d41c29bd). Лицензии моделей и движка — Apache 2.0; зависимости нативного движка перечислены в upstream.
+
+
+### Два варианта iOS (0.2.2)
+
+Для Lite: `cd ios && xcodegen generate`, затем из корня `bash scripts/ios-archive.sh`. Только этот вариант принимает существующие три секрета подписи одного профиля.
+
+Для Live: `python3 scripts/ios-live-project.py && (cd ios && xcodegen generate --spec project-live.yml)`, затем из корня `EEKR_IOS_LIVE=1 bash scripts/ios-archive.sh` без секретов подписи. Основной IPA с расширением .live выдаётся неподписанным; подпиши приложение и расширение совместимыми профилями. CI проверяет ровно одно расширение Live, а для Lite отсутствие расширений.

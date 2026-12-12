@@ -19,12 +19,22 @@ cleanup() {
 }
 trap cleanup EXIT
 umask 077
-mkdir -p "$base/out/ios"
+live="${EEKR_IOS_LIVE:-0}"
+[[ "$live" == 0 || "$live" == 1 ]]
+out="$base/out/ios"
+if [[ "$live" == 1 ]]; then
+  out="$base/out/ios-live"
+  if [[ -n "${IOS_CERTIFICATE_P12_BASE64:-}${IOS_CERTIFICATE_PASSWORD:-}${IOS_APP_PROFILE_BASE64:-}" ]]; then
+    echo "Live Activities requires a separately provisioned extension. Build unsigned, then sign both targets, or use the lite build with one profile." >&2
+    exit 1
+  fi
+fi
+mkdir -p "$out"
 archive="$temp/eekrDnevnik.xcarchive"
-version="${EEKR_VERSION:-0.2.1}"
+version="${EEKR_VERSION:-0.2.2}"
 build="${EEKR_VERSION_CODE:-1}"
 args=(MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build")
-output="$base/out/ios/eekrDnevnik-unsigned.ipa"
+output="$out/eekrDnevnik-unsigned.ipa"
 signed=false
 private_signing=false
 if [[ -n "${IOS_CERTIFICATE_P12_BASE64:-}${IOS_CERTIFICATE_PASSWORD:-}${IOS_APP_PROFILE_BASE64:-}" ]]; then
@@ -88,7 +98,7 @@ PROFILE
   fi
   args+=(CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$team" EEKR_IOS_BUNDLE_ID="$bundle" EEKR_APP_PROFILE="$app_profile" CODE_SIGN_IDENTITY="$identity")
   signed=true
-  output="$base/out/ios/eekrDnevnik.ipa"
+  output="$out/eekrDnevnik.ipa"
   if [[ "${GITHUB_ACTIONS:-}" == true ]] && python3 - "$temp/app.plist" <<'PROFILE_PRIVACY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as f:
@@ -120,13 +130,24 @@ else
   ditto "$archive/Products/Applications/eekrDnevnik.app" "$temp/unsigned/Payload/eekrDnevnik.app"
   (cd "$temp/unsigned"; zip -qry "$output" Payload)
 fi
-python3 - "$output" <<'PY'
-import sys, zipfile
+python3 - "$output" "$live" <<'PY'
+import sys, zipfile, plistlib
 with zipfile.ZipFile(sys.argv[1]) as file:
     archive = set(file.namelist())
     assert file.testzip() is None
     app = "Payload/eekrDnevnik.app/"
-    assert not any(".appex/" in path or path.endswith(".appex") for path in archive), "Unexpected app extension"
+    extensions = {path.split(".appex/")[0] + ".appex" for path in archive if ".appex/" in path}
+    if sys.argv[2] == "1":
+        extension = app + "PlugIns/DnevnikLive.appex"
+        assert extensions == {extension}, extensions
+        info = plistlib.loads(file.read(app + "Info.plist"))
+        assert info.get("NSSupportsLiveActivities") is True
+        ext = plistlib.loads(file.read(extension + "/Info.plist"))
+        assert ext["NSExtension"]["NSExtensionPointIdentifier"] == "com.apple.widgetkit-extension"
+        assert ext["CFBundleIdentifier"] == info["CFBundleIdentifier"] + ".live"
+        assert extension + "/DnevnikLive" in archive
+    else:
+        assert not extensions, "Unexpected app extension"
     for required in ["eekrDnevnik", "Info.plist", "Unbounded.ttf", "Inter.ttf", "JetBrainsMono.ttf", "eekr.json", "Metadata.appintents/extract.actionsdata"]:
         assert app + required in archive, app + required
 PY

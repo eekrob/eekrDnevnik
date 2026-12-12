@@ -15,6 +15,7 @@ struct StudyWorkspaceScreen: View {
     @State private var card = 0
     @State private var reveal = false
     @State private var reminderNotice = ""
+    @State private var liveMessage = ""
     private let sections = ["План", "Блокнот", "Чек-листы", "Таймер", "Напоминания", "Цели", "Карточки"]
     private var workspace: StudyWorkspace { store.data.study ?? StudyWorkspace() }
     private var tasks: [Homework] { store.data.tasks }
@@ -111,6 +112,17 @@ struct StudyWorkspaceScreen: View {
                     mutate { $0.timerStarted = Date(); $0.timerEnd = Date().addingTimeInterval(5 * 60); $0.timerIsBreak = true }
                 }.buttonStyle(EekrButtonStyle())
             }
+            #if EEKR_LIVE_ACTIVITIES
+            if let end = workspace.timerEnd, end > .now, !store.prefs.biometric {
+                Button("Показать таймер в Live Activity") {
+                    Task {
+                        do { try await LiveController.startTimer(workspace, store.clock); liveMessage = "Активность запущена" }
+                        catch { liveMessage = error.localizedDescription }
+                    }
+                }.buttonStyle(EekrButtonStyle())
+            }
+            if !liveMessage.isEmpty { EekrCaption(liveMessage) }
+            #endif
             if workspace.timerEnd != nil {
                 Button("Сбросить таймер") { mutate { $0.timerEnd = nil; $0.timerStarted = nil } }.buttonStyle(EekrButtonStyle())
             }

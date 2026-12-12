@@ -207,6 +207,9 @@ struct SettingsScreen: View {
             AcademicSettings(store: store)
             SyncSettings(store: store)
             system
+            #if EEKR_LIVE_ACTIVITIES
+            liveActivities
+            #endif
             links
         }
         .onAppear { zone = store.prefs.zone; customAccent = store.prefs.accent }
@@ -347,6 +350,33 @@ struct SettingsScreen: View {
 
         }
     }
+    #if EEKR_LIVE_ACTIVITIES
+    @State private var liveMessage = ""
+    private var liveActivities: some View {
+        EekrCard {
+            Text("eekr Live · Live Activities").font(EekrType.brand(14))
+            EekrCaption("Таймер на экране блокировки и Dynamic Island. Расписание обновляется при синхронизации; фоновое обновление зависит от iOS.")
+            EekrCaption(LiveController.enabled ? "Live Activities разрешены системой" : "Live Activities отключены в iOS")
+            if store.prefs.biometric {
+                EekrCaption("Отключено для защиты учебных данных.")
+            } else {
+                Button("Запустить eekr Live") {
+                    Task {
+                        do { try await LiveController.start(store.data, store.clock); liveMessage = "Активность запущена" }
+                        catch { liveMessage = error.localizedDescription }
+                    }
+                }.buttonStyle(EekrButtonStyle(emphasized: true))
+            }
+            Button("Остановить eekr Live") {
+                Task { await LiveController.stop(); liveMessage = "Активность остановлена" }
+            }.buttonStyle(EekrButtonStyle())
+            if !liveMessage.isEmpty { EekrCaption(liveMessage) }
+            Button("Системные настройки") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }.buttonStyle(EekrButtonStyle())
+        }
+    }
+    #endif
     private var links: some View {
         EekrCard {
             Text("Система").font(EekrType.brand(14))

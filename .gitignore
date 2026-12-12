@@ -17,3 +17,5 @@ out/
 .env*
 
 ios/Generated*-Info.plist
+
+ios/project-live.yml

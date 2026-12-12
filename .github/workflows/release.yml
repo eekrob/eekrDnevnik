@@ -94,7 +94,7 @@ jobs:
           set -euo pipefail
           flags=()
           prerelease=false
-          if [[ "$EEKR_TAG" == v0.2.0 || "$EEKR_TAG" == v0.2.1 ]]; then prerelease=true; fi
+          if [[ "$EEKR_TAG" == v0.2.0 || "$EEKR_TAG" == v0.2.1 || "$EEKR_TAG" == v0.2.2 ]]; then prerelease=true; fi
           source_ref="$EEKR_SOURCE"
           if [[ "$GITHUB_REF" == "refs/heads/release/$EEKR_TAG" && "$GITHUB_EVENT_NAME" == push ]]; then
             [[ "$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)" == "$source_ref" ]]
@@ -113,7 +113,7 @@ jobs:
             ios='Подписанный IPA устанавливается на устройства, разрешённые профилем Apple.'
           else
             ios_package=out/ios-release/eekrDnevnik-unsigned.ipa
-            ios='IPA не подписан: нужна самостоятельная подпись основного приложения или совместимый LiveContainer.'
+            ios='IPA с Live Activities не подписан: подпиши основное приложение и расширение .live отдельными профилями. Облегчённый вариант для одного профиля или LiveContainer доступен в артефакте eekrDnevnik-iOS-Lite соответствующей сборки Actions.'
             prerelease=true
           fi
           if [[ -s out/android-release/eekrDnevnik.apk ]]; then

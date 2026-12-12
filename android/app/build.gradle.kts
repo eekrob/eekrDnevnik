@@ -53,7 +53,7 @@ android {
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = providers.environmentVariable("EEKR_VERSION_CODE").orNull?.toInt() ?: 1
-        versionName = providers.environmentVariable("EEKR_VERSION").orNull ?: "0.2.1"
+        versionName = providers.environmentVariable("EEKR_VERSION").orNull ?: "0.2.2"
     }
     signingConfigs {
         if (!releaseKey.isNullOrBlank()) {

@@ -9,7 +9,7 @@ on:
       version:
         type: string
         required: false
-        default: '0.2.1'
+        default: '0.2.2'
       source_ref:
         type: string
         required: false
@@ -26,7 +26,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 45
     env:
-      EEKR_VERSION: ${{ inputs.version || '0.2.1' }}
+      EEKR_VERSION: ${{ inputs.version || '0.2.2' }}
       EEKR_VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
@@ -66,10 +66,10 @@ jobs:
           IOS_APP_PROFILE_BASE64: ${{ github.event_name != 'pull_request' && secrets.IOS_APP_PROFILE_BASE64 || '' }}
           IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'release-testing' }}
         run: bash scripts/ios-archive.sh
-      - name: Upload iOS packages
+      - name: Upload lite iOS packages
         uses: actions/upload-artifact@v4
         with:
-          name: eekrDnevnik-iOS
+          name: eekrDnevnik-iOS-Lite
           path: out/ios/
           if-no-files-found: error
       - name: Launch demo on iPhone simulator and capture screens
@@ -81,3 +81,28 @@ jobs:
           name: eekrDnevnik-iOS-Screenshots
           path: out/screenshots/
           if-no-files-found: error
+      - name: Generate Live Activities project
+        run: |
+          python3 scripts/ios-live-project.py
+          cd ios
+          xcodegen generate --spec project-live.yml
+          xcodebuild -list -project eekrDnevnik.xcodeproj
+      - name: Build Live Activities simulator app
+        working-directory: ios
+        run: |
+          xcodebuild -project eekrDnevnik.xcodeproj -scheme eekrDnevnik -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/eekr-live-sim" \
+            CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$EEKR_VERSION" CURRENT_PROJECT_VERSION="$EEKR_VERSION_CODE" build
+      - name: Archive Live Activities IPA (unsigned)
+        env:
+          EEKR_IOS_LIVE: '1'
+        run: bash scripts/ios-archive.sh
+      - name: Upload main iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: eekrDnevnik-iOS
+          path: out/ios-live/*.ipa
+          if-no-files-found: error
+      - name: Launch Live Activities build on iPhone simulator
+        timeout-minutes: 10
+        run: bash scripts/ios-smoke.sh "$RUNNER_TEMP/eekr-live-sim/Build/Products/Debug-iphonesimulator/eekrDnevnik.app"

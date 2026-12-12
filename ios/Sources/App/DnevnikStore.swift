@@ -69,12 +69,24 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         status = ""
         focusedEvent = nil
         StudyNotifications.clear()
+        #if EEKR_LIVE_ACTIVITIES
+        Task { await LiveController.stop() }
+        #endif
         setMode(id)
         BackgroundSync.plan()
         Task { await replanNotifications() }
     }
 
+    #if EEKR_LIVE_ACTIVITIES
+    func updateLiveActivity() async {
+        if !linked || prefs.biometric { await LiveController.stop() }
+        else { await LiveController.update(data, clock) }
+    }
+    #endif
     func replanNotifications() async {
+        #if EEKR_LIVE_ACTIVITIES
+        await updateLiveActivity()
+        #endif
         guard linked, !demo else { return }
         await StudyNotifications.plan(data, prefs, clock: clock)
     }
@@ -352,7 +364,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 if observed { updated.lastSync = now }
                 try database.put(updated, key: "snapshot-" + selected.cacheKey, owner: selected.id)
                 data = updated
-                await StudyNotifications.plan(updated, prefs, clock: self.clock)
+                await replanNotifications()
                 guard generation == id else { return }
                 await StudyNotifications.events(events, prefs, clock: self.clock)
                 guard generation == id else { return }
@@ -569,7 +581,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         let glass: String
         if #available(iOS 26.0, *) { glass = "native" } else { glass = "eekr Glass" }
         let report: [String: Any] = [
-            "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.1",
+            "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.2",
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
             "os": ProcessInfo.processInfo.operatingSystemVersionString, "authorized": account != nil,
             "cacheBytes": cacheSize, "fileBytes": fileBytes, "sync": sync, "syncMode": (prefs.syncMode ?? .automatic).rawValue,

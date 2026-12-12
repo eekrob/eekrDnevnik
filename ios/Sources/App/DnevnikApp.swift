@@ -29,6 +29,9 @@ import UserNotifications
                         await store.refresh()
                         guard !Task.isCancelled else { return }
                         store.checkDeadlines()
+                        #if EEKR_LIVE_ACTIVITIES
+                        await store.updateLiveActivity()
+                        #endif
                         await store.checkReleaseIfNeeded()
                         do { try await Task.sleep(for: .seconds(60)) }
                         catch { return }
