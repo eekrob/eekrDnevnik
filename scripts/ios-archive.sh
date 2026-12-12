@@ -21,7 +21,7 @@ trap cleanup EXIT
 umask 077
 mkdir -p "$base/out/ios"
 archive="$temp/eekrDnevnik.xcarchive"
-version="${EEKR_VERSION:-0.2.0}"
+version="${EEKR_VERSION:-0.2.1}"
 build="${EEKR_VERSION_CODE:-1}"
 args=(MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build")
 output="$base/out/ios/eekrDnevnik-unsigned.ipa"

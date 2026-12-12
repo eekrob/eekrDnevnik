@@ -6,7 +6,7 @@ project = (root / "ios/project.yml").read_text()
 gradle = (root / "android/app/build.gradle.kts").read_text()
 assert 'iOS: "17.0"' in project
 assert "minSdk = 26" in gradle
-assert 'MARKETING_VERSION: "0.2.0"' in project and '"0.2.0"' in gradle
+assert 'MARKETING_VERSION: "0.2.1"' in project and '"0.2.1"' in gradle
 assert "DnevnikWidgets:" not in project
 assert "EEKR_APP_GROUP" not in project and "NSSupportsLiveActivities" not in project
 assert "io.github.kyant0:backdrop:1.0.0" in gradle

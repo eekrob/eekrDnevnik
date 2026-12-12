@@ -72,6 +72,18 @@ import UserNotifications
     static func request() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
+    static func permissionDescription() async -> String {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        switch settings.authorizationStatus {
+        case .authorized:
+            return settings.alertSetting == .enabled ? "Разрешены" : "Разрешены без баннеров"
+        case .provisional: return "Тихая доставка (предварительный доступ)"
+        case .ephemeral: return "Временное разрешение"
+        case .denied: return "Запрещены в настройках iOS"
+        case .notDetermined: return "Разрешение ещё не запрошено"
+        @unknown default: return "Не удалось определить разрешение"
+        }
+    }
     static func clear() {
         revision += 1
         let center = UNUserNotificationCenter.current()
@@ -92,8 +104,11 @@ import UserNotifications
             return event.archived || event.read || !prefs.allowsNotice(event)
         }.map(\.identifier)
         guard current == revision else { return }
-        center.removePendingNotificationRequests(withIdentifiers: old + obsoleteEvents)
-        guard prefs.notifications else { return }
+        center.removePendingNotificationRequests(withIdentifiers: obsoleteEvents)
+        guard prefs.notifications else {
+            center.removePendingNotificationRequests(withIdentifiers: old)
+            return
+        }
         let now = Date()
         let today = clock.day(now)
         var events = [(String, String, Date, String)]()
@@ -118,23 +133,45 @@ import UserNotifications
                 if count > 0 { events.append((weekly ? "summary-week" : "summary-day", weekly ? "Недельная сводка" : "Учебная сводка", at, "Непрочитанных событий: \(count)")) }
             }
         }
-        for event in events.filter({ $0.2 > now && prefs.allowsDay($0.2, clock: clock) }).sorted(by: { $0.2 < $1.2 }).prefix(40) {
+        let upcoming = events.filter { $0.2 > now && prefs.allowsDay($0.2, clock: clock) }
+            .sorted { $0.2 < $1.2 }.prefix(40)
+        let desired = Set(upcoming.map { prefix + $0.0 })
+        center.removePendingNotificationRequests(withIdentifiers: old.filter { !desired.contains($0) })
+        let existing = Dictionary(pending.map { ($0.identifier, $0) }, uniquingKeysWith: { first, _ in first })
+        for event in upcoming {
             guard current == revision else { return }
             let content = UNMutableNotificationContent()
             content.title = event.1
             let category: EventCategory = event.0.hasPrefix("homework-") || event.0.hasPrefix("personal-") ? .homework : event.0.hasPrefix("summary") || event.0 == "timer" ? .system : .schedule
             content.body = prefs.redact(category) ? "Открой eekrDnevnik для подробностей" : event.3
             content.sound = prefs.noticeSound == false || prefs.quiet || NotificationEngine.quietEnd(now: event.2, clock: clock, start: prefs.quietStart, end: prefs.quietEnd) != nil ? nil : .default
-            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, event.2.timeIntervalSinceNow), repeats: false)
-            try? await center.add(UNNotificationRequest(identifier: prefix + event.0, content: content, trigger: trigger))
+            let id = prefix + event.0
+            // Keep an unchanged request queued, including during minute-by-minute polling.
+            if let prior = existing[id], let trigger = prior.trigger as? UNCalendarNotificationTrigger,
+               let fire = trigger.nextTriggerDate(), abs(fire.timeIntervalSince(event.2)) < 2,
+               prior.content.title == content.title, prior.content.body == content.body,
+               (prior.content.sound == nil) == (content.sound == nil) { continue }
+            guard event.2 > Date() else { continue }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = clock.zone
+            var components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: event.2)
+            components.timeZone = clock.zone
+            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+            try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
         }
     }
-    static func test() async {
-        guard await request() else { return }
+    @discardableResult static func test() async -> String {
+        guard await request() else { return "iOS не разрешила уведомления. Открой системные настройки." }
         let content = UNMutableNotificationContent()
         content.title = "eekrDnevnik"
         content.body = "Проверка уведомлений"
-        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "eekr-test", content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)))
+        content.sound = .default
+        do {
+            try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "eekr-test", content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)))
+            return "Тестовое уведомление запланировано через секунду."
+        } catch {
+            return "iOS не приняла тестовое уведомление: " + error.localizedDescription
+        }
     }
     static func events(_ events: [AcademicEvent], _ prefs: Preferences, clock: StudyClock) async {
         guard prefs.notifications, !prefs.quiet, prefs.allowsDay(Date(), clock: clock) else { return }
@@ -172,7 +209,7 @@ enum BackgroundSync {
             return
         }
         let request = BGAppRefreshTaskRequest(identifier: identifier)
-        request.earliestBeginDate = Date(timeIntervalSinceNow: (mode == .economy ? 120 : 30) * 60)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: (mode == .economy ? 120 : 1) * 60)
         try? BGTaskScheduler.shared.submit(request)
     }
 }

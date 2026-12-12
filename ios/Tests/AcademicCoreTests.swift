@@ -76,6 +76,34 @@ final class AcademicCoreTests: XCTestCase {
         prefs.enabledEvents = [.grades]
         XCTAssertFalse(prefs.allowsNotice("start", category: .schedule))
     }
+    func testNotificationProfilesEnableAndRoundTrip() throws {
+        var prefs = Preferences()
+        XCTAssertFalse(prefs.notifications)
+        for profile in NoticeProfile.allCases where profile != .custom {
+            profile.apply(to: &prefs)
+            XCTAssertTrue(prefs.notifications)
+            XCTAssertEqual(prefs.noticeProfile, profile)
+            let restored = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs))
+            XCTAssertEqual(restored.noticeProfile, profile)
+        }
+        NoticeProfile.grades.apply(to: &prefs)
+        XCTAssertFalse(prefs.quiet)
+        XCTAssertTrue(prefs.allowsNotice("grade-new", category: .grades))
+        XCTAssertFalse(prefs.allowsNotice("start", category: .schedule))
+        prefs.disabledNoticeTypes = ["grade-new"]
+        XCTAssertEqual(prefs.noticeProfile, .custom)
+        NoticeProfile.all.apply(to: &prefs)
+        XCTAssertTrue(prefs.allowsNotice("start", category: .schedule))
+    }
+    func testForegroundMinuteInterval() {
+        for mode in [SyncMode.automatic, .wifi, .foreground] {
+            XCTAssertEqual(mode.pollingInterval(economy: 3_600_000), 60_000)
+        }
+        XCTAssertEqual(SyncMode.economy.pollingInterval(economy: 3_600_000), 3_600_000)
+        let baseline = SectionSync(attempted: 1000, succeeded: 1000, status: 200)
+        XCTAssertFalse(baseline.due(60_999, 60_000))
+        XCTAssertTrue(baseline.due(61_000, 60_000))
+    }
     func testJournalCompleteRangeDoesNotKeepConfirmedDeletedMark() {
         let mark = Grade(id: "42", subject: "Физика", value: "4", date: "2026-09-07")
         let old = PeriodAnalytics(marks: [mark], marksFrom: "2026-09-01", marksTo: "2026-09-30", marksComplete: true)

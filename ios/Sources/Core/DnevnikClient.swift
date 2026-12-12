@@ -85,7 +85,13 @@ actor DnevnikClient {
                 guard let body = try? JSONSerialization.jsonObject(with: reply.body, options: [.fragmentsAllowed]) else { throw ApiFailure(status: 422, endpoint: label) }
                 return body
             }
-            if reply.status == 429, let seconds = reply.retryAfter, seconds > 8 { blockedUntil = Date().addingTimeInterval(Double(seconds)) }
+            if reply.status == 429 {
+                if let seconds = reply.retryAfter, seconds > 8 {
+                    blockedUntil = max(blockedUntil ?? .distantPast, Date().addingTimeInterval(Double(seconds)))
+                } else if attempt == 2 {
+                    blockedUntil = max(blockedUntil ?? .distantPast, Date().addingTimeInterval(Double(max(60, reply.retryAfter ?? 0))))
+                }
+            }
             let retry = reply.status == 0 || reply.status == 429 || (500...599).contains(reply.status)
             if !retry || attempt == 2 || (reply.retryAfter ?? 0) > 8 { throw ApiFailure(status: reply.status, endpoint: label) }
             try await delay(max(UInt64(min(8, max(0, reply.retryAfter ?? 0))) * 1_000_000_000, 350_000_000 << attempt))

@@ -22,14 +22,20 @@ import UserNotifications
                     if route == "refresh" { Task { await store.refresh(force: true) } }
                     else if AppTab.allCases.map(\.rawValue).contains(route) || route == "changes" { store.route = route }
                 }
-                .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .active {
-                        Task {
-                            await store.refresh()
-                            store.checkDeadlines()
-                            await store.checkReleaseIfNeeded()
-                        }
+                .task(id: scenePhase) {
+                    guard scenePhase == .active else { return }
+                    await store.replanNotifications()
+                    while !Task.isCancelled {
+                        let nextPoll = ContinuousClock.now.advanced(by: .seconds(60))
+                        await store.refresh()
+                        guard !Task.isCancelled else { return }
+                        store.checkDeadlines()
+                        await store.checkReleaseIfNeeded()
+                        do { try await ContinuousClock().sleep(until: max(nextPoll, ContinuousClock.now.advanced(by: .seconds(1)))) }
+                        catch { return }
                     }
+                }
+                .onChange(of: scenePhase) { _, phase in
                     if phase == .background { BackgroundSync.plan() }
                 }
         }
@@ -425,6 +431,10 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         return true
+    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler(notification.request.content.sound == nil ? [.banner, .list] : [.banner, .list, .sound])
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {

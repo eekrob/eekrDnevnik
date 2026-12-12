@@ -71,6 +71,12 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         StudyNotifications.clear()
         setMode(id)
         BackgroundSync.plan()
+        Task { await replanNotifications() }
+    }
+
+    func replanNotifications() async {
+        guard linked, !demo else { return }
+        await StudyNotifications.plan(data, prefs, clock: clock)
     }
 
     private func setMode(_ id: String) {
@@ -163,7 +169,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         }
         guard generation == startGeneration, !busy else { return }
         let now = epochMs()
-        let interval: Int64 = syncMode == .economy ? 3_600_000 : 1_200_000
+        let interval = syncMode.pollingInterval(economy: 3_600_000)
         if date == nil && prefs.zone.isEmpty && !selected.schoolId.isEmpty &&
             selected.schools.first(where: { $0.id == selected.schoolId })?.offsetSeconds == nil &&
             (force || now - (schoolZoneAttempts[selected.cacheKey] ?? 0) > 1_800_000) {
@@ -188,13 +194,13 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         let first = clock.monday(date ?? today)
         let weeksAhead = date == nil ? max(horizon, (prefs.offlineWeeks ?? 2) - 1) : horizon
         let dates = (0...min(4, max(0, weeksAhead))).map { clock.shift(first, $0 * 7) }.filter {
-            (section == nil || section == .schedule || section == .bells) && (force || now - (data.weeks[$0]?.fetched ?? 0) > (syncMode == .economy ? 3_600_000 : 600_000))
+            (section == nil || section == .schedule || section == .bells) && (force || now - (data.weeks[$0]?.fetched ?? 0) >= syncMode.pollingInterval(economy: 3_600_000))
         }
         let fetchGrades = date == nil && (section == nil || section == .grades) && (force || data.section(.grades).due(now, interval))
         let fetchHomework = date == nil && (section == nil || section == .homework || section == .attachments) && (force || data.section(.homework).due(now, interval))
         let extras = fetchGrades || fetchHomework
-        let fetchPeriods = date == nil && section == nil && (force || data.section(.periods).due(now, 21_600_000))
-        let fetchAnalytics = date == nil && section == nil && (force || data.section(.analytics).due(now, syncMode == .economy ? 43_200_000 : 3_600_000))
+        let fetchPeriods = date == nil && section == nil && (force || data.section(.periods).due(now, syncMode.pollingInterval(economy: 21_600_000)))
+        let fetchAnalytics = date == nil && section == nil && (force || data.section(.analytics).due(now, syncMode.pollingInterval(economy: 43_200_000)))
         guard !dates.isEmpty || extras || fetchPeriods || fetchAnalytics else { return }
         let id = generation
         busy = true
@@ -509,13 +515,11 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
                 try database?.put(next, key: "snapshot-" + key, owner: account?.id ?? key)
             }
             data = next
-            let settings = prefs
             let revision = generation
-            let clock = self.clock
             Task {
                 guard generation == revision else { return }
-                await StudyNotifications.plan(next, settings, clock: clock)
-                if generation == revision { await StudyNotifications.events(newEvents, settings, clock: clock) }
+                await replanNotifications()
+                if generation == revision { await StudyNotifications.events(newEvents, prefs, clock: self.clock) }
             }
         } catch { status = "Не удалось сохранить изменение" }
     }
@@ -526,10 +530,8 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         do {
             try database?.put(next, key: "preferences", owner: "system")
             prefs = next
-            let snapshot = data
             let revision = generation
-            let clock = self.clock
-            Task { if generation == revision { await StudyNotifications.plan(snapshot, next, clock: clock) } }
+            Task { if generation == revision { await replanNotifications() } }
         } catch { status = "Не удалось сохранить настройки" }
     }
 
@@ -567,7 +569,7 @@ private struct BellCache: Codable { let fetched: Int64; let data: Data }
         let glass: String
         if #available(iOS 26.0, *) { glass = "native" } else { glass = "eekr Glass" }
         let report: [String: Any] = [
-            "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0",
+            "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.1",
             "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
             "os": ProcessInfo.processInfo.operatingSystemVersionString, "authorized": account != nil,
             "cacheBytes": cacheSize, "fileBytes": fileBytes, "sync": sync, "syncMode": (prefs.syncMode ?? .automatic).rawValue,

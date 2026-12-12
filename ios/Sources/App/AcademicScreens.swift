@@ -297,7 +297,7 @@ struct SyncSettings: View {
                 ForEach(1...5, id: \.self) { count in Button(String(count)) { store.configure { $0.offlineWeeks = count } } }
             }
             Button("Предзагрузить учебные данные") { Task { await store.refresh(force: true, horizon: (store.prefs.offlineWeeks ?? 2) - 1) } }.buttonStyle(EekrButtonStyle()).disabled(store.busy || store.account == nil)
-            EekrCaption("Фоновое обновление зависит от iOS; без push новые данные обнаруживаются при синхронизации.")
+            EekrCaption("При открытом приложении проверка примерно раз в минуту (кроме ручного и энергосберегающего режимов). В фоне iOS сама выбирает время; без push новые данные появляются при синхронизации.")
             ForEach(SyncSection.allCases, id: \.self) { section in
                 let state = store.data.section(section)
                 HStack {
@@ -326,6 +326,10 @@ struct AcademicSettings: View {
     @State private var selectedColor = "5"
     @State private var showEvents = false
     @State private var customLead = ""
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var noticePermission = ""
+    @State private var noticeMessage = ""
+    @State private var requestingNotices = false
     var body: some View {
         gradeSettings
         eventSettings
@@ -406,13 +410,26 @@ struct AcademicSettings: View {
     private var notificationSettings: some View {
         EekrCard {
             Text("Уведомления · категории и доставка").font(EekrType.brand(14))
-            EekrMenu("Профиль уведомлений", value: "Выбрать") {
-                Button("Все") { store.configure { $0.enabledEvents = EventCategory.allCases; $0.disabledNoticeTypes = []; $0.quiet = false } }
-                Button("Только расписание") { store.configure { $0.enabledEvents = [.schedule]; $0.disabledNoticeTypes = []; $0.quiet = false } }
-                Button("Только успеваемость") { store.configure { $0.enabledEvents = [.grades]; $0.disabledNoticeTypes = []; $0.quiet = false } }
-                Button("Только важное") { store.configure { $0.enabledEvents = [.schedule, .system]; $0.disabledNoticeTypes = ["start","end","lesson-start","lesson-end","break-start","break-end","restore","topic"]; $0.quiet = false } }
-                Button("Тихий режим") { store.configure { $0.quiet = true } }
+            Toggle("Уведомления", isOn: Binding(get: { store.prefs.notifications }, set: { enabled in
+                store.configure { $0.notifications = enabled }
+                if enabled { requestNotices() }
+            }))
+            EekrMenu("Профиль уведомлений", value: store.prefs.noticeProfile.label) {
+                ForEach(NoticeProfile.allCases.filter { $0 != .custom }, id: \.self) { profile in
+                    Button {
+                        store.configure { prefs in profile.apply(to: &prefs) }
+                        requestNotices()
+                    } label: {
+                        if store.prefs.noticeProfile == profile { Label(profile.label, systemImage: "checkmark") }
+                        else { Text(profile.label) }
+                    }
+                }
             }
+            EekrCaption("Изменение категорий и отдельных типов вручную создаёт пользовательский профиль.")
+            EekrCaption("Разрешение iOS: " + noticePermission)
+            if !noticeMessage.isEmpty { EekrCaption(noticeMessage) }
+            Button("Запросить разрешение iOS") { requestNotices() }
+                .buttonStyle(EekrButtonStyle()).disabled(requestingNotices)
             Toggle("Тихие часы", isOn: Binding(get: { store.prefs.quietStart != nil && store.prefs.quietEnd != nil }, set: { active in
                 store.configure { $0.quietStart = active ? 22 : nil; $0.quietEnd = active ? 7 : nil }
             }))
@@ -474,8 +491,27 @@ struct AcademicSettings: View {
             Toggle("Скрывать оценки", isOn: Binding(get: { store.prefs.hideGradeDetails != false }, set: { v in store.configure { $0.hideGradeDetails = v } }))
             Toggle("Скрывать задания", isOn: Binding(get: { store.prefs.hideHomeworkDetails != false }, set: { v in store.configure { $0.hideHomeworkDetails = v } }))
             Toggle("Скрывать другие личные данные", isOn: Binding(get: { store.prefs.hidePersonalDetails != false }, set: { v in store.configure { $0.hidePersonalDetails = v } }))
-            Button("Тестовое уведомление") { Task { await StudyNotifications.test() } }.buttonStyle(EekrButtonStyle())
+            Button("Тестовое уведомление") {
+                Task {
+                    noticeMessage = await StudyNotifications.test()
+                    noticePermission = await StudyNotifications.permissionDescription()
+                }
+            }.buttonStyle(EekrButtonStyle()).disabled(requestingNotices)
             Button("Системные настройки уведомлений") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }.buttonStyle(EekrButtonStyle())
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { noticePermission = await StudyNotifications.permissionDescription() }
+        }
+    }
+    private func requestNotices() {
+        guard !requestingNotices else { return }
+        requestingNotices = true
+        Task {
+            let granted = await StudyNotifications.request()
+            noticePermission = await StudyNotifications.permissionDescription()
+            noticeMessage = granted ? "Уведомления разрешены iOS." : "Разреши уведомления в системных настройках iOS."
+            if granted { await store.replanNotifications() }
+            requestingNotices = false
         }
     }
 }

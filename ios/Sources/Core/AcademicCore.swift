@@ -40,6 +40,52 @@ enum SyncMode: String, Codable, CaseIterable, Sendable {
         }
     }
 }
+// Foreground polling is intentionally independent of iOS background scheduling.
+extension SyncMode {
+    func pollingInterval(economy: Int64) -> Int64 {
+        self == .economy ? economy : 60_000
+    }
+}
+enum NoticeProfile: String, CaseIterable, Sendable {
+    case all, schedule, grades, important, quiet, custom
+    var label: String {
+        switch self {
+        case .all: "Все уведомления"
+        case .schedule: "Только расписание"
+        case .grades: "Только успеваемость"
+        case .important: "Только важное"
+        case .quiet: "Тихий режим"
+        case .custom: "Пользовательский"
+        }
+    }
+    static let importantExcluded = ["start","end","lesson-start","lesson-end","break-start","break-end","restore","topic"]
+    func apply(to prefs: inout Preferences) {
+        guard self != .custom else { return }
+        prefs.notifications = true
+        prefs.quiet = self == .quiet
+        prefs.disabledNoticeTypes = self == .important ? Self.importantExcluded : []
+        switch self {
+        case .schedule: prefs.enabledEvents = [.schedule]
+        case .grades: prefs.enabledEvents = [.grades]
+        case .important: prefs.enabledEvents = [.schedule, .system]
+        default: prefs.enabledEvents = EventCategory.allCases
+        }
+    }
+}
+extension Preferences {
+    var noticeProfile: NoticeProfile {
+        guard notifications else { return .custom }
+        if quiet { return .quiet }
+        let categories = Set(enabledEvents ?? EventCategory.allCases)
+        let disabled = Set(disabledNoticeTypes ?? [])
+        if categories == Set([.schedule, .system]), disabled == Set(NoticeProfile.importantExcluded) { return .important }
+        guard disabled.isEmpty else { return .custom }
+        if categories == Set(EventCategory.allCases) { return .all }
+        if categories == Set([.schedule]) { return .schedule }
+        if categories == Set([.grades]) { return .grades }
+        return .custom
+    }
+}
 enum EventCategory: String, CaseIterable, Codable, Sendable {
     case grades, schedule, homework, attendance, system
     var label: String {

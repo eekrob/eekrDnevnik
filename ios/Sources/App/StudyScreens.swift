@@ -326,7 +326,8 @@ struct SettingsScreen: View {
                 Task {
                     if !enabled { store.configure { $0.notifications = false }; return }
                     let granted = await StudyNotifications.request()
-                    store.configure { $0.notifications = granted }
+                    store.configure { $0.notifications = true }
+                    if granted { await store.replanNotifications() }
                     if !granted { message = "Разреши уведомления в настройках iOS" }
                 }
             }))
