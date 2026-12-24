@@ -394,12 +394,26 @@ enum OAuth {
     static let clientID = "b8006d75-70a9-4291-885c-13d8511bb2ae"
     static let callback = "eekrdnevnik://oauth/callback"
 
-    static func authorizationURL(client: String = clientID, state: String? = nil) -> URL? {
+    enum Access: String, CaseIterable {
+        case provider = "По умолчанию"
+        case profile = "Только профиль"
+        case study = "Профиль и учёба"
+
+        var scope: String? {
+            switch self {
+            case .provider: return nil
+            case .profile: return "CommonInfo"
+            case .study: return "CommonInfo,EducationalInfo"
+            }
+        }
+    }
+
+    static func authorizationURL(client: String = clientID, state: String? = nil, access: Access = .provider) -> URL? {
         let client = client.trimmingCharacters(in: .whitespacesAndNewlines)
         guard client.range(of: "^[A-Za-z0-9._-]{6,128}$", options: .regularExpression) != nil else { return nil }
         var url = URLComponents(string: "https://login.dnevnik.ru/oauth2")
-        var items = [URLQueryItem(name: "response_type", value: "token"), URLQueryItem(name: "client_id", value: client),
-                     URLQueryItem(name: "scope", value: "CommonInfo,EducationalInfo")]
+        var items = [URLQueryItem(name: "response_type", value: "token"), URLQueryItem(name: "client_id", value: client)]
+        if let scope = access.scope { items.append(URLQueryItem(name: "scope", value: scope)) }
         if let state { items += [URLQueryItem(name: "redirect_uri", value: callback), URLQueryItem(name: "state", value: state)] }
         url?.queryItems = items
         return url?.url

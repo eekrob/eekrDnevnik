@@ -126,9 +126,12 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun startOAuth() {
+    private fun startOAuth(clientId: String, access: OAuth.Access) {
         val state = UUID.randomUUID().toString()
-        val url = OAuth.authorizationUrl(state = state) ?: return
+        val url = OAuth.authorizationUrl(clientId, state, access) ?: run {
+            loginMessage.value = "Проверь Client ID"
+            return
+        }
         loginMessage.value = ""
         oauth.edit().putString("state", state).putLong("created", System.currentTimeMillis()).apply()
         runCatching { CustomTabsIntent.Builder().build().launchUrl(this, Uri.parse(url)) }.onFailure {
@@ -183,18 +186,22 @@ class MainActivity : FragmentActivity() {
     @Composable private fun ConnectCard(state: AppState) {
         var supplied by remember { mutableStateOf("") }
         var clientId by rememberSaveable { mutableStateOf(OAuth.CLIENT_ID) }
+        var access by rememberSaveable { mutableStateOf(OAuth.Access.PROVIDER) }
         var manual by rememberSaveable { mutableStateOf(false) }
         var error by remember { mutableStateOf("") }
         val browserMessage by loginMessage.collectAsStateWithLifecycle()
         EekrCard {
             EekrButton("Войти через Дневник.ру", primary = true, enabled = !state.busy) {
                 error = ""
-                startOAuth()
+                startOAuth(clientId, access)
             }
             EekrButton(if (manual) "Свернуть ручной вход" else "Ручной вход") { manual = !manual }
             if (manual) {
                 EekrField(clientId, { clientId = it.trim() }, "Client ID")
-                val url = OAuth.authorizationUrl(clientId)
+                Caption("Права доступа")
+                EekrMenu(access.label, OAuth.Access.entries, OAuth.Access::label) { access = it }
+                Caption("Если Дневник.ру отклоняет права, попробуй «Только профиль». Расписание и оценки могут быть недоступны.")
+                val url = OAuth.authorizationUrl(clientId, access = access)
                 EekrButton("Открыть получение токена", enabled = url != null && !state.busy) {
                     if (url != null) runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                         .onFailure { error = "Не удалось открыть браузер" }

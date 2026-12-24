@@ -308,6 +308,7 @@ struct ConnectCard: View {
     @Environment(\.eekr) private var palette
     @State private var input = ""
     @State private var client = OAuth.clientID
+    @State private var access = OAuth.Access.provider
     @State private var manual = false
     @State private var error = ""
 
@@ -315,14 +316,20 @@ struct ConnectCard: View {
         EekrCard {
             Button("Войти через Дневник.ру") {
                 error = ""
-                browser.start(OAuth.clientID, store: store)
+                browser.start(client, access: access, store: store)
             }
             .buttonStyle(EekrButtonStyle(emphasized: true))
             .disabled(store.busy || browser.active)
             DisclosureGroup("Ручной вход", isExpanded: $manual) {
                 EekrField(label: "Client ID", value: $client)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
-                if let url = OAuth.authorizationURL(client: client) {
+                Picker("Права доступа", selection: $access) {
+                    ForEach(OAuth.Access.allCases, id: \.self) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                EekrCaption("Если Дневник.ру отклоняет права, попробуй «Только профиль». Расписание и оценки могут быть недоступны.")
+                if let url = OAuth.authorizationURL(client: client, access: access) {
                     Link("Открыть получение токена", destination: url).buttonStyle(EekrButtonStyle())
                 }
                 EekrCaption("После выдачи доступа скопируй полный адрес из браузера и вставь сюда.")
