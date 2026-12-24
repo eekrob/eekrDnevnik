@@ -110,6 +110,14 @@ class CoreTest {
         assertTrue(automatic.contains("redirect_uri=eekrdnevnik%3A%2F%2Foauth%2Fcallback"))
         assertTrue(automatic.endsWith("state=nonce"))
         assertFalse(manual.contains("redirect_uri"))
+        assertFalse(automatic.contains("scope="))
+        assertFalse(manual.contains("scope="))
+        val profile = OAuth.authorizationUrl("custom123", "nonce", OAuth.Access.PROFILE)!!
+        assertTrue(profile.contains("client_id=custom123&scope=CommonInfo&redirect_uri="))
+        assertTrue(profile.endsWith("state=nonce"))
+        val study = OAuth.authorizationUrl(access = OAuth.Access.STUDY)!!
+        assertTrue(study.contains("scope=CommonInfo%2CEducationalInfo"))
+        assertFalse(study.contains("state="))
         assertNull(OAuth.authorizationUrl("x&y"))
     }
 

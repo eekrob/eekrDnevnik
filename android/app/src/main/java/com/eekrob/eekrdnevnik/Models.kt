@@ -270,9 +270,16 @@ object OAuth {
     const val CLIENT_ID = "b8006d75-70a9-4291-885c-13d8511bb2ae"
     const val CALLBACK = "eekrdnevnik://oauth/callback"
 
-    fun authorizationUrl(clientId: String = CLIENT_ID, state: String? = null): String? {
+    enum class Access(val label: String, val scope: String?) {
+        PROVIDER("По умолчанию", null),
+        PROFILE("Только профиль", "CommonInfo"),
+        STUDY("Профиль и учёба", "CommonInfo,EducationalInfo")
+    }
+
+    fun authorizationUrl(clientId: String = CLIENT_ID, state: String? = null, access: Access = Access.PROVIDER): String? {
         val client = clientId.trim().takeIf { it.matches(Regex("[A-Za-z0-9._-]{6,128}")) } ?: return null
-        val params = linkedMapOf("response_type" to "token", "client_id" to client, "scope" to "CommonInfo,EducationalInfo")
+        val params = linkedMapOf("response_type" to "token", "client_id" to client)
+        access.scope?.let { params["scope"] = it }
         if (state != null) {
             params["redirect_uri"] = CALLBACK
             params["state"] = state

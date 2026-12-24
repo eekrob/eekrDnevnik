@@ -19,10 +19,10 @@ import UserNotifications
         return scenes.first(where: { $0.activationState == .foregroundActive })?.keyWindow ?? scenes.first?.keyWindow ?? ASPresentationAnchor()
     }
 
-    func start(_ client: String, store: DnevnikStore) {
+    func start(_ client: String, access: OAuth.Access, store: DnevnikStore) {
         guard !active, !store.busy else { return }
         let nonce = UUID().uuidString
-        guard let url = OAuth.authorizationURL(client: client, state: nonce) else {
+        guard let url = OAuth.authorizationURL(client: client, state: nonce, access: access) else {
             message = "Проверь Client ID"
             return
         }

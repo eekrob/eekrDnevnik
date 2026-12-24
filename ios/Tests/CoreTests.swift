@@ -78,6 +78,16 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(automatic["redirect_uri"], OAuth.callback)
         XCTAssertEqual(automatic["state"], "nonce")
         XCTAssertNil(manual["redirect_uri"])
+        XCTAssertNil(automatic["scope"])
+        XCTAssertNil(manual["scope"])
+        let profile = try params(OAuth.authorizationURL(client: "custom123", state: "nonce", access: .profile))
+        XCTAssertEqual(profile["client_id"], "custom123")
+        XCTAssertEqual(profile["scope"], "CommonInfo")
+        XCTAssertEqual(profile["state"], "nonce")
+        XCTAssertEqual(profile["redirect_uri"], OAuth.callback)
+        let study = try params(OAuth.authorizationURL(access: .study))
+        XCTAssertEqual(study["scope"], "CommonInfo,EducationalInfo")
+        XCTAssertNil(study["state"])
         XCTAssertNil(OAuth.authorizationURL(client: "x&y"))
     }
 
